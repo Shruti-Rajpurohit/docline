@@ -77,9 +77,15 @@ function rejected(provider: "openrouter" | "ollama", reason: string): LLMProvide
 }
 
 function stripJsonFence(raw: string): string {
-  const trimmed = raw.trim();
-  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
-  return fenced ? fenced[1].trim() : trimmed;
+  const withoutThink = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  const fenced = /```(?:json)?\s*([\s\S]*?)\s*```/i.exec(withoutThink);
+  const candidate = fenced ? fenced[1].trim() : withoutThink;
+  const start = candidate.indexOf("{");
+  const end = candidate.lastIndexOf("}");
+  if (start !== -1 && end > start) {
+    return candidate.slice(start, end + 1);
+  }
+  return candidate;
 }
 
 function headingLine(section: DocSection): string {
@@ -287,34 +293,36 @@ async function requestModel(
   prompt: string,
   credentials?: Pick<LLMInput, "openrouterApiKey" | "ollamaUrl">
 ): Promise<ProviderResponse> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
     if (provider === "openrouter") {
       const key = credentials?.openrouterApiKey || process.env.OPENROUTER_API_KEY;
       if (!key) return { reason: "OPENROUTER_API_KEY_not_configured" };
-      for (let rateAttempt = 0; rateAttempt < 3; rateAttempt++) {
+      let useJsonMode = true;
+      for (let rateAttempt = 0; rateAttempt < 5; rateAttempt++) {
+        const body: Record<string, unknown> = {
+          model: model || process.env.OPENROUTER_MODEL || "recursive/flint-v1.0:free",
+          temperature: 0,
+          messages: [
+            { role: "system", content: system },
+            { role: "user", content: prompt },
+          ],
+        };
+        if (useJsonMode) {
+          body.response_format = { type: "json_object" };
+        }
         const response = await fetch(process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1/chat/completions", {
           method: "POST",
-          signal: controller.signal,
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
           headers: {
             "content-type": "application/json",
             authorization: `Bearer ${key}`,
             "HTTP-Referer": "http://localhost",
             "X-Title": "Docline",
           },
-          body: JSON.stringify({
-            model: model || process.env.OPENROUTER_MODEL || "recursive/flint-v1.0:free",
-            temperature: 0,
-            messages: [
-              { role: "system", content: system },
-              { role: "user", content: prompt },
-            ],
-            response_format: { type: "json_object" },
-          }),
+          body: JSON.stringify(body),
         });
         if (response.status === 429) {
-          if (rateAttempt < 2) {
+          if (rateAttempt < 4) {
             const parsed = Number(response.headers.get("retry-after"));
             const retryAfterSec = Number.isFinite(parsed) && parsed > 0 ? parsed : 30;
             const waitMs = Math.min(Math.max(retryAfterSec, 15), 65) * 1000;
@@ -327,6 +335,10 @@ async function requestModel(
         }
         if (!response.ok) {
           const detail = (await response.text().catch(() => "")).slice(0, 200);
+          if (response.status === 400 && useJsonMode && /json_validate_failed|response_format/i.test(detail)) {
+            useJsonMode = false;
+            continue;
+          }
           return { reason: `http_${response.status}: ${detail}` };
         }
         let json: { choices?: { message?: { content?: string } }[] };
@@ -344,7 +356,7 @@ async function requestModel(
     const baseUrl = (credentials?.ollamaUrl || process.env.OLLAMA_URL || "http://127.0.0.1:11434").replace(/\/+$/, "");
     const response = await fetch(`${baseUrl}/api/generate`, {
       method: "POST",
-      signal: controller.signal,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         model,
@@ -368,8 +380,6 @@ async function requestModel(
     return json.response ? { raw: json.response } : { reason: "empty_model_response" };
   } catch (error) {
     return { reason: `request_failed: ${error instanceof Error ? error.message : "unknown error"}` };
-  } finally {
-    clearTimeout(timeout);
   }
 }
 
