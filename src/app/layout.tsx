@@ -28,9 +28,11 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
     : [{ n: 0 }];
 
   return (
-    <html lang="en" data-theme="dark" suppressHydrationWarning>
+    <html lang="en" data-theme="light" suppressHydrationWarning>
       <body className="antialiased">
-        <Shell pendingCount={pending?.n ?? 0}>{actor ? children : <AuthWall />}</Shell>
+        <Shell pendingCount={pending?.n ?? 0} authenticated={Boolean(actor)} authFallback={<AuthWall />}>
+          {children}
+        </Shell>
       </body>
     </html>
   );

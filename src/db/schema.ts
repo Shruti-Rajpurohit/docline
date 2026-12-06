@@ -30,6 +30,8 @@ export const users = pgTable("users", {
   email: text("email").notNull().unique(),
   role: text("role").notNull(), // WRITER | REVIEWER | APPROVER | SYSTEM
   passwordHash: text("password_hash"),
+  passwordResetTokenHash: text("password_reset_token_hash"),
+  passwordResetExpiresAt: timestamp("password_reset_expires_at", { withTimezone: true }),
   hue: integer("hue").notNull().default(200),
   createdAt: timestamp("created_at", { withTimezone: true })
     .notNull()

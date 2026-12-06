@@ -30,8 +30,8 @@ export async function POST(req: Request) {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 320) {
     return NextResponse.json({ error: "Enter a valid email address." }, { status: 400 });
   }
-  if (password.length < 12 || password.length > 256) {
-    return NextResponse.json({ error: "Password must be 12–256 characters." }, { status: 400 });
+  if (password.length < 8 || password.length > 256) {
+    return NextResponse.json({ error: "Password must be 8–256 characters." }, { status: 400 });
   }
   const organizationId = randomUUID();
   const userId = randomUUID();

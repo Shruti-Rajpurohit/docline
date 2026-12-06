@@ -98,9 +98,13 @@ function Logo() {
 export function Shell({
   children,
   pendingCount,
+  authenticated,
+  authFallback,
 }: {
   children: ReactNode;
   pendingCount: number;
+  authenticated: boolean;
+  authFallback: ReactNode;
 }) {
   const pathname = usePathname();
   const [actor, setActor] = useState<IdentityUser | null>(null);
@@ -114,7 +118,7 @@ export function Shell({
     const savedTheme = window.localStorage.getItem("docline-theme");
     const initialTheme = savedTheme === "light" || savedTheme === "dark"
       ? savedTheme
-      : "dark";
+      : "light";
     document.documentElement.dataset.theme = initialTheme;
   }, []);
 
@@ -325,7 +329,7 @@ export function Shell({
           <div className="dotgrid pointer-events-none absolute inset-x-0 top-0 h-[420px]" />
           <div className="glow-mint pointer-events-none absolute inset-x-0 top-0 h-[340px]" />
           <main className="relative mx-auto min-h-screen max-w-[1180px] px-4 pb-24 pt-5 sm:px-6 lg:px-8 lg:pt-8">
-            {children}
+            {authenticated || pathname === "/reset-password" ? children : authFallback}
           </main>
         </div>
       </div>

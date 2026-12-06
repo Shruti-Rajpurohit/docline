@@ -141,7 +141,7 @@ export function TeamMemberForm() {
       <form onSubmit={submit} className="mt-4 grid gap-3 sm:grid-cols-2">
         <input required name="name" placeholder="Name" className="input" />
         <input required name="email" type="email" placeholder="Email" className="input" />
-        <input required name="temporaryPassword" type="password" minLength={12} placeholder="Temporary password (12+ characters)" className="input" />
+        <input required name="temporaryPassword" type="password" minLength={8} placeholder="Temporary password (8+ characters)" className="input" />
         <select name="role" className="input">
           <option value="WRITER">Writer</option>
           <option value="REVIEWER">Reviewer</option>

@@ -23,8 +23,8 @@ export async function POST(req: Request) {
   if (!name || name.length > 120 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 320) {
     return NextResponse.json({ error: "Enter a valid name and email address." }, { status: 400 });
   }
-  if (password.length < 12 || password.length > 256) {
-    return NextResponse.json({ error: "Temporary password must be 12–256 characters." }, { status: 400 });
+  if (password.length < 8 || password.length > 256) {
+    return NextResponse.json({ error: "Temporary password must be 8–256 characters." }, { status: 400 });
   }
   if (role !== "WRITER" && role !== "REVIEWER" && role !== "APPROVER") {
     return NextResponse.json({ error: "Role must be WRITER, REVIEWER, or APPROVER." }, { status: 400 });

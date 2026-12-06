@@ -75,8 +75,11 @@ Roles: **Writer** (create/edit) · **Reviewer** (edit/approve/reject/publish) ·
 only in development or when explicitly enabled for an evaluation deployment;
 production users sign in with email/password or the configured SSO proxy.
 
-Create a workspace from the sign-in screen. New workspaces receive 10 trial
-runs and are isolated from other organizations. Approvers can add team members
+Create a workspace from the sign-in screen. Passwords must be at least 8
+characters. The sign-in screen includes **Forgot password?**; password reset
+links are single-use and expire after 60 minutes. Configure `RESEND_API_KEY`,
+`NOTIFICATION_FROM_EMAIL`, and an HTTPS `APP_BASE_URL` in production to deliver
+reset email. New workspaces receive 10 trial runs and are isolated from other organizations. Approvers can add team members
 and configure encrypted GitHub, OpenRouter, Ollama, Slack, and email settings
 from **Settings**. See **Plans & Credits** for current usage and **Help & Guide**
 for onboarding and troubleshooting.
