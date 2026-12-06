@@ -37,7 +37,7 @@ export async function POST(req: Request) {
   }
   let resetUrl: URL;
   try {
-    if (!process.env.RESEND_API_KEY || !process.env.NOTIFICATION_FROM_EMAIL) {
+    if (!process.env.BREVO_API_KEY || !process.env.NOTIFICATION_FROM_EMAIL) {
       return NextResponse.json(
         { error: "Password reset email is not configured. Contact your Docline administrator." },
         { status: 503 }

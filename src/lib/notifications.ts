@@ -8,48 +8,6 @@ interface RunCompleteNotification {
   slackWebhookUrl?: string;
 }
 
-function escapeEmailHtml(value: string): string {
-  return value.replace(/[&<>"']/g, (char) => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#39;",
-  })[char] ?? char);
-}
-
-export async function sendPasswordResetEmail(email: string, resetUrl: string): Promise<void> {
-  const apiKey = process.env.RESEND_API_KEY;
-  const from = process.env.NOTIFICATION_FROM_EMAIL;
-  if (!apiKey || !from) {
-    throw new Error("Password reset email requires RESEND_API_KEY and NOTIFICATION_FROM_EMAIL.");
-  }
-  const safeUrl = escapeEmailHtml(resetUrl);
-  const response = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${apiKey}`,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({
-      from,
-      to: [email],
-      subject: "Reset your Docline password",
-      text: `Use this link to reset your Docline password. It expires in 60 minutes:\n\n${resetUrl}\n\nIf you did not request this, you can ignore this email.`,
-      html: `<p>Use the link below to reset your Docline password. It expires in 60 minutes.</p><p><a href="${safeUrl}">Reset your password</a></p><p>If you did not request this, you can ignore this email.</p>`,
-    }),
-    signal: AbortSignal.timeout(10_000),
-  });
-  if (!response.ok) {
-    throw new Error(`Password reset email delivery failed with status ${response.status}.`);
-  }
-}
-
-function isDeliverableEmail(value: string): boolean {
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return false;
-  return !/(^|\.)localhost$/i.test(value.split("@")[1]);
-}
-
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (char) => ({
     "&": "&amp;",
@@ -58,6 +16,61 @@ function escapeHtml(value: string): string {
     '"': "&quot;",
     "'": "&#39;",
   })[char] ?? char);
+}
+
+function parseSender(from: string): { name: string; email: string } {
+  const match = from.match(/^\s*(.*?)\s*<([^>]+)>\s*$/);
+  if (match) {
+    return { name: match[1].trim() || "Docline", email: match[2].trim() };
+  }
+  return { name: "Docline", email: from.trim() };
+}
+
+async function sendBrevoEmail(params: {
+  to: string;
+  subject: string;
+  textContent: string;
+  htmlContent: string;
+}): Promise<void> {
+  const apiKey = process.env.BREVO_API_KEY;
+  const from = process.env.NOTIFICATION_FROM_EMAIL;
+  if (!apiKey || !from) {
+    throw new Error("Email sending requires BREVO_API_KEY and NOTIFICATION_FROM_EMAIL.");
+  }
+  const response = await fetch("https://api.brevo.com/v3/smtp/email", {
+    method: "POST",
+    headers: {
+      "api-key": apiKey,
+      "content-type": "application/json",
+      accept: "application/json",
+    },
+    body: JSON.stringify({
+      sender: parseSender(from),
+      to: [{ email: params.to }],
+      subject: params.subject,
+      textContent: params.textContent,
+      htmlContent: params.htmlContent,
+    }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok) {
+    throw new Error(`Brevo email delivery failed with status ${response.status}.`);
+  }
+}
+
+export async function sendPasswordResetEmail(email: string, resetUrl: string): Promise<void> {
+  const safeUrl = escapeHtml(resetUrl);
+  await sendBrevoEmail({
+    to: email,
+    subject: "Reset your Docline password",
+    textContent: `Use this link to reset your Docline password. It expires in 60 minutes:\n\n${resetUrl}\n\nIf you did not request this, you can ignore this email.`,
+    htmlContent: `<p>Use the link below to reset your Docline password. It expires in 60 minutes.</p><p><a href="${safeUrl}">Reset your password</a></p><p>If you did not request this, you can ignore this email.</p>`,
+  });
+}
+
+function isDeliverableEmail(value: string): boolean {
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return false;
+  return !/(^|\.)localhost$/i.test(value.split("@")[1]);
 }
 
 async function postJson(url: string, headers: HeadersInit, body: unknown): Promise<void> {
@@ -84,25 +97,21 @@ export async function notifyRunComplete({
     : notificationEmail && isDeliverableEmail(notificationEmail)
       ? notificationEmail
       : process.env.NOTIFICATION_EMAIL || "";
-  const apiKey = process.env.RESEND_API_KEY;
+  const apiKey = process.env.BREVO_API_KEY;
   const from = process.env.NOTIFICATION_FROM_EMAIL;
   const errors: string[] = [];
   if (apiKey && isDeliverableEmail(recipient)) {
     try {
-      if (!from) throw new Error("NOTIFICATION_FROM_EMAIL is required when RESEND_API_KEY is configured.");
+      if (!from) throw new Error("NOTIFICATION_FROM_EMAIL is required when BREVO_API_KEY is configured.");
       const safeProduct = escapeHtml(productName);
       const safeTitle = escapeHtml(title);
       const safeStatus = escapeHtml(status);
       const safeUrl = escapeHtml(sessionUrl);
-      await postJson("https://api.resend.com/emails", {
-        authorization: `Bearer ${apiKey}`,
-        "content-type": "application/json",
-      }, {
-        from,
-        to: [recipient],
+      await sendBrevoEmail({
+        to: recipient,
         subject: `Docline run ${status}: ${productName}`,
-        text: `${productName}: ${title}\nStatus: ${status}\nReview: ${sessionUrl}`,
-        html: `<p><strong>${safeProduct}</strong>: ${safeTitle}</p><p>Status: ${safeStatus}</p><p><a href="${safeUrl}">Review session</a></p>`,
+        textContent: `${productName}: ${title}\nStatus: ${status}\nReview: ${sessionUrl}`,
+        htmlContent: `<p><strong>${safeProduct}</strong>: ${safeTitle}</p><p>Status: ${safeStatus}</p><p><a href="${safeUrl}">Review session</a></p>`,
       });
     } catch (error) {
       errors.push(error instanceof Error ? error.message : "Email notification failed.");
