@@ -210,6 +210,7 @@ function proposalFromOutput(
       ? edit.content.trimEnd()
       : edit.content.trim();
     if (
+      !openApi &&
       action === "replace" &&
       section!.body.length > 300 &&
       content.length < section!.body.length * 0.45
@@ -329,8 +330,9 @@ async function requestModel(
             await new Promise((r) => setTimeout(r, waitMs));
             continue;
           }
+          const detail = (await response.text().catch(() => "")).slice(0, 200);
           return {
-            reason: "openrouter_rate_limited (429): selected free/cloud model is temporarily busy — retry or pick another model",
+            reason: `openrouter_rate_limited (429): ${detail || "selected free/cloud model is temporarily busy"}`,
           };
         }
         if (!response.ok) {
@@ -723,6 +725,9 @@ async function generateProposalFromImpact(
   };
   const failures: string[] = [];
   for (let index = 0; index < contexts.length; index++) {
+    if (index > 0 && provider === "openrouter") {
+      await new Promise((r) => setTimeout(r, 8_000));
+    }
     const context = contexts[index];
     await onProgress?.(
       `Pass 2/3: Drafting ${context.docPath.split("/").pop() ?? context.docPath} (${index + 1} of ${contexts.length})`
