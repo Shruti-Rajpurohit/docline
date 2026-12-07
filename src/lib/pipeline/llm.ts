@@ -2,6 +2,7 @@ import {
   buildProposal,
   extractSignals,
   isOpenApiSpecPath,
+  NOISE_PATH,
   parseDiff,
   validateProposal,
   type DocSection,
@@ -76,16 +77,165 @@ function rejected(provider: "openrouter" | "ollama", reason: string): LLMProvide
   return { proposal: null, reason };
 }
 
-function stripJsonFence(raw: string): string {
-  const withoutThink = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
-  const fenced = /```(?:json)?\s*([\s\S]*?)\s*```/i.exec(withoutThink);
-  const candidate = fenced ? fenced[1].trim() : withoutThink;
-  const start = candidate.indexOf("{");
-  const end = candidate.lastIndexOf("}");
-  if (start !== -1 && end > start) {
-    return candidate.slice(start, end + 1);
+function canParseJson(text: string): boolean {
+  try { JSON.parse(text); return true; } catch { return false; }
+}
+
+/** First balanced top-level {...} object, string-aware. Null if never closed. */
+function firstBalancedObject(text: string): string | null {
+  const start = text.indexOf("{");
+  if (start === -1) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "{") depth++;
+    else if (ch === "}" && --depth === 0) return text.slice(start, i + 1);
   }
-  return candidate;
+  return null;
+}
+
+/**
+ * Extract the JSON object from a model reply.
+ * Order matters: a code fence INSIDE a JSON string value (every guide with a bash/YAML
+ * block has one) must never be mistaken for a wrapper around the whole reply.
+ */
+function stripJsonFence(raw: string): string {
+  const text = raw.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, "").trim();
+  if (canParseJson(text)) return text;
+  // Whole reply wrapped in ONE outer fence (anchored at both ends).
+  const outer = /^```[A-Za-z]*[ \t]*\r?\n([\s\S]*?)\r?\n?```$/.exec(text);
+  const unwrapped = outer ? outer[1].trim() : text;
+  if (canParseJson(unwrapped)) return unwrapped;
+  const balanced = firstBalancedObject(unwrapped);
+  if (balanced) return balanced;
+  // Truncated/unclosed output: best effort, parse error will surface a clear reason.
+  const start = unwrapped.indexOf("{");
+  const last = unwrapped.lastIndexOf("}");
+  return start !== -1 && last > start ? unwrapped.slice(start, last + 1) : unwrapped;
+}
+
+/**
+ * Fallback for models that emit almost-JSON: raw newlines/tabs inside string values and
+ * un-doubled backslashes (shell line continuations, Windows paths, regexes in docs).
+ * Only used after strict parsing has failed.
+ */
+function repairJsonStrings(text: string): string {
+  let out = "";
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (!inString) {
+      if (ch === '"') inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '"') { inString = false; out += ch; continue; }
+    if (ch === "\n") { out += "\\n"; continue; }
+    if (ch === "\r") { out += "\\r"; continue; }
+    if (ch === "\t") { out += "\\t"; continue; }
+    if (ch === "\\") {
+      const next = text[i + 1];
+      const validUnicode = next === "u" && /^[0-9a-fA-F]{4}$/.test(text.slice(i + 2, i + 6));
+      if (next !== undefined && ('"\\/bfnrt'.includes(next) || validUnicode)) {
+        out += ch + next;
+        i++;
+      } else {
+        out += "\\\\"; // lone backslash: keep it literally
+      }
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+/** Strict parse first; lenient repair only as a fallback. Throws the ORIGINAL error if both fail. */
+function parseModelJson(raw: string): unknown {
+  const candidate = stripJsonFence(raw);
+  try {
+    return JSON.parse(candidate);
+  } catch (strictError) {
+    try {
+      return JSON.parse(repairJsonStrings(candidate));
+    } catch {
+      throw strictError;
+    }
+  }
+}
+
+const escapeRegExp = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const LLM_SKIP_PATH =
+  /\.(min\.(js|css)|map|svg|png|jpe?g|gif|webp|ico|woff2?|ttf|eot|pdf|snap)$|(^|\/)(dist|build|\.next|coverage|vendor)\//i;
+
+/**
+ * Prepare the raw diff for the model: drop noise/binary files (lockfiles, tests, minified,
+ * assets), cap each file so one huge file cannot eat the budget, then fill the budget file
+ * by file instead of blindly slicing the first N characters.
+ */
+export function prepareDiffForLLM(diffText: string, maxChars: number, perFileChars = 4_000): string {
+  const pathOf = (block: string) => /^diff --git a\/(.+?) b\//.exec(block)?.[1] ?? "";
+  const kept: { path: string; text: string }[] = [];
+  const omitted: string[] = [];
+  for (const block of diffText.split(/^(?=diff --git )/m)) {
+    const path = pathOf(block);
+    if (!path) continue;
+    if (NOISE_PATH.test(path) || LLM_SKIP_PATH.test(path) || /^(Binary files|GIT binary patch)/m.test(block)) {
+      omitted.push(path);
+      continue;
+    }
+    kept.push({
+      path,
+      text: block.length > perFileChars ? `${block.slice(0, perFileChars)}\n[... diff for this file truncated ...]\n` : block,
+    });
+  }
+  let out = "";
+  for (const file of kept) {
+    if (out.length + file.text.length > maxChars) {
+      omitted.push(`${file.path} (over size budget)`);
+      continue;
+    }
+    out += file.text;
+  }
+  return omitted.length ? `${out}\n# Not shown to you (noise or over budget): ${omitted.join(", ")}\n` : out;
+}
+
+/**
+ * Weak models often return only the children of a replaced OpenAPI key, or children at the
+ * wrong indentation. Re-attach the original key line and re-indent, deterministically.
+ */
+function normalizeOpenApiYamlReplace(content: string, heading: string, before: string): string {
+  const text = content.replace(/^```[A-Za-z]*[ \t]*\r?\n/, "").replace(/\r?\n?```\s*$/, "");
+  const lines = text.split("\n");
+  const firstIdx = lines.findIndex((line) => line.trim() !== "");
+  if (firstIdx < 0) return text;
+  const key = heading.startsWith("paths:") ? heading.slice("paths:".length) : heading.replace(/:$/, "");
+  const keyLine = before.split("\n")[0].replace(/\r$/, "");
+  const keyIndent = /^[ ]*/.exec(keyLine)![0];
+  const keyRe = new RegExp(`^${escapeRegExp(keyIndent)}["']?${escapeRegExp(key)}["']?:`);
+  if (keyRe.test(lines[firstIdx])) return text; // already has its key line
+  // Never nest what is really a different top-level OpenAPI section.
+  if (keyIndent === "" && /^(openapi|info|servers|paths|components|tags|security|externalDocs):/.test(lines[firstIdx])) {
+    return text;
+  }
+  const body = lines.slice(firstIdx).filter((line) => line.trim() !== "");
+  const minIndent = Math.min(...body.map((line) => /^[ ]*/.exec(line)![0].length));
+  const nested = before.split("\n").slice(1).find((line) => line.trim() !== "" && /^[ ]/.test(line));
+  const unit = nested ? Math.max(1, /^[ ]*/.exec(nested)![0].length - keyIndent.length) : 2;
+  const target = keyIndent.length + unit;
+  const reindented = lines.slice(firstIdx).map((line) =>
+    line.trim() === "" ? line : `${" ".repeat(target)}${line.slice(minIndent)}`
+  );
+  return [keyLine, ...reindented].join("\n");
 }
 
 function headingLine(section: DocSection): string {
@@ -141,6 +291,100 @@ function appendYamlOpenApiSection(before: string, addition: string): string {
   return before.endsWith("\n") && !appended.endsWith("\n") ? `${appended}\n` : appended;
 }
 
+function buildEdit(
+  input: LLMInput,
+  edit: ParsedEdit
+): { edit: Proposal["edits"][number] } | { error: string } {
+  if (
+    !edit ||
+    typeof edit.docPath !== "string" ||
+    typeof edit.sectionHeading !== "string" ||
+    typeof edit.content !== "string" ||
+    !edit.content.trim() ||
+    (edit.evidence !== undefined &&
+      (!Array.isArray(edit.evidence) || edit.evidence.some((ref) => typeof ref !== "string")))
+  ) {
+    return { error: "invalid_proposal_shape: malformed edit" };
+  }
+  const doc = input.docs.find((item) => item.path === edit.docPath);
+  if (!doc) return { error: `unknown_document: ${edit.docPath}` };
+  const docKind = documentKind(doc, input);
+  if (docKind === "user" && userGuideCodeLeak(edit.content)) {
+    return {
+      error:
+        'user_guide_code_leak: rewrite in plain end-user English without JS variables, template literals (${...}), or /api/ routes',
+    };
+  }
+  const action = edit.action ?? "append";
+  if (action !== "replace" && action !== "append" && action !== "create") {
+    return { error: `invalid_action: ${String(action)}` };
+  }
+  const section = action === "create"
+    ? undefined
+    : input.sections.find((candidate) =>
+      candidate.docPath === edit.docPath && candidate.heading === edit.sectionHeading
+    );
+  if (action !== "create" && !section) {
+    return { error: `unmatched_section: ${edit.docPath} / ${edit.sectionHeading}` };
+  }
+  const openApi = isOpenApiSpecPath(doc.path);
+  let content = openApi && !/\.json$/i.test(doc.path)
+    ? edit.content.trimEnd()
+    : edit.content.trim();
+  if (openApi && !/\.json$/i.test(doc.path) && action === "replace" && section) {
+    content = normalizeOpenApiYamlReplace(content, edit.sectionHeading, section.body).trimEnd();
+  }
+  if (
+    !openApi &&
+    action === "replace" &&
+    section!.body.length > 300 &&
+    content.length < section!.body.length * 0.45
+  ) {
+    return {
+      error:
+        "replace_too_destructive: replace must preserve unchanged steps, screenshots, and sub-headings — use append or return the full updated section",
+    };
+  }
+  const before = action === "create" ? "" : section!.body;
+  let after: string;
+  try {
+    if (openApi) {
+      after = action === "append"
+        ? /\.json$/i.test(doc.path)
+          ? appendJsonOpenApiSection(before, content)
+          : appendYamlOpenApiSection(before, content)
+        : /\.json$/i.test(doc.path)
+          ? content
+          : action === "replace"
+            ? replaceYamlOpenApiSection(before, content)
+            : content;
+    } else {
+      const titleLine = section ? headingLine(section) : `## ${edit.sectionHeading}`;
+      after = action === "replace"
+        ? (startsWithHeading(content, edit.sectionHeading) ? content : `${titleLine}\n\n${content}`)
+        : action === "append"
+          ? `${before}\n\n${content}`
+          : (startsWithMarkdownHeading(content) ? content : `## ${edit.sectionHeading}\n\n${content}`);
+    }
+  } catch (error) {
+    return {
+      error: `invalid_openapi_edit: ${error instanceof Error ? error.message : "invalid YAML/JSON section"}`,
+    };
+  }
+  return {
+    edit: {
+      action,
+      documentId: doc.id,
+      docPath: edit.docPath,
+      sectionHeading: edit.sectionHeading,
+      before,
+      after,
+      evidence: edit.evidence ?? [],
+      docVersion: doc.version,
+    },
+  };
+}
+
 function proposalFromOutput(
   input: LLMInput,
   provider: "openrouter" | "ollama",
@@ -148,7 +392,7 @@ function proposalFromOutput(
 ): LLMProviderResult {
   let parsed: ParsedResponse;
   try {
-    const parsedValue: unknown = JSON.parse(stripJsonFence(raw));
+    const parsedValue: unknown = parseModelJson(raw);
     if (!parsedValue || typeof parsedValue !== "object" || Array.isArray(parsedValue)) {
       return rejected(provider, "invalid_proposal_shape: expected a JSON object");
     }
@@ -171,112 +415,56 @@ function proposalFromOutput(
     return rejected(provider, "invalid_proposal_shape: uncertainties and testsToRun must be string arrays");
   }
 
-  const edits: Proposal["edits"] = [];
-  for (const edit of parsed.edits) {
-    if (
-      !edit ||
-      typeof edit.docPath !== "string" ||
-      typeof edit.sectionHeading !== "string" ||
-      typeof edit.content !== "string" ||
-      !edit.content.trim() ||
-      (edit.evidence !== undefined &&
-        (!Array.isArray(edit.evidence) || edit.evidence.some((ref) => typeof ref !== "string")))
-    ) {
-      return rejected(provider, "invalid_proposal_shape: malformed edit");
-    }
-    const doc = input.docs.find((item) => item.path === edit.docPath);
-    if (!doc) return rejected(provider, `unknown_document: ${edit.docPath}`);
-    const docKind = documentKind(doc, input);
-    if (docKind === "user" && userGuideCodeLeak(edit.content)) {
-      return rejected(
-        provider,
-        'user_guide_code_leak: rewrite in plain end-user English without JS variables, template literals (${...}), or /api/ routes'
-      );
-    }
-    const action = edit.action ?? "append";
-    if (action !== "replace" && action !== "append" && action !== "create") {
-      return rejected(provider, `invalid_action: ${String(action)}`);
-    }
-    const section = action === "create"
-      ? undefined
-      : input.sections.find((candidate) =>
-        candidate.docPath === edit.docPath && candidate.heading === edit.sectionHeading
-      );
-    if (action !== "create" && !section) {
-      return rejected(provider, `unmatched_section: ${edit.docPath} / ${edit.sectionHeading}`);
-    }
-    const openApi = isOpenApiSpecPath(doc.path);
-    const content = openApi && !/\.json$/i.test(doc.path)
-      ? edit.content.trimEnd()
-      : edit.content.trim();
-    if (
-      !openApi &&
-      action === "replace" &&
-      section!.body.length > 300 &&
-      content.length < section!.body.length * 0.45
-    ) {
-      return rejected(
-        provider,
-        "replace_too_destructive: replace must preserve unchanged steps, screenshots, and sub-headings — use append or return the full updated section"
-      );
-    }
-    const before = action === "create" ? "" : section!.body;
-    let after: string;
-    try {
-      if (openApi) {
-        after = action === "append"
-          ? /\.json$/i.test(doc.path)
-            ? appendJsonOpenApiSection(before, content)
-            : appendYamlOpenApiSection(before, content)
-          : /\.json$/i.test(doc.path)
-            ? content
-            : action === "replace"
-              ? replaceYamlOpenApiSection(before, content)
-              : content;
-      } else {
-        const titleLine = section ? headingLine(section) : `## ${edit.sectionHeading}`;
-        after = action === "replace"
-          ? (startsWithHeading(content, edit.sectionHeading) ? content : `${titleLine}\n\n${content}`)
-          : action === "append"
-            ? `${before}\n\n${content}`
-            : (startsWithMarkdownHeading(content) ? content : `## ${edit.sectionHeading}\n\n${content}`);
-      }
-    } catch (error) {
-      return rejected(
-        provider,
-        `invalid_openapi_edit: ${error instanceof Error ? error.message : "invalid YAML/JSON section"}`
-      );
-    }
-    edits.push({
-      action,
-      documentId: doc.id,
-      docPath: edit.docPath,
-      sectionHeading: edit.sectionHeading,
-      before,
-      after,
-      evidence: edit.evidence ?? [],
-      docVersion: doc.version,
-    });
-  }
-
-  const proposal: Proposal = {
-    impactStatement: parsed.impactStatement,
-    uncertainties: parsed.uncertainties ?? [],
-    testsToRun: parsed.testsToRun ?? [],
-    signals: input.signals,
-    llm: true,
-    edits,
-  };
   let files;
   try {
     files = parseDiff(input.diffText);
   } catch (error) {
     return rejected(provider, `diff_parse_failed: ${error instanceof Error ? error.message : "unknown error"}`);
   }
-  const invalid = validateProposal(proposal, input.docs, files, input.sections);
-  return invalid
-    ? rejected(provider, `proposal_validation_failed: ${invalid}`)
-    : { proposal, reason: null };
+
+  // Each edit is validated on its own: one bad edit must not discard the good ones.
+  const edits: Proposal["edits"] = [];
+  const skipped: string[] = [];
+  for (const edit of parsed.edits) {
+    const label = edit && typeof edit === "object"
+      ? `${String(edit.docPath)} / ${String(edit.sectionHeading)}`
+      : "malformed edit";
+    const built = buildEdit(input, edit);
+    if ("error" in built) {
+      skipped.push(`${label}: ${built.error}`);
+      continue;
+    }
+    const single: Proposal = {
+      impactStatement: parsed.impactStatement,
+      uncertainties: [],
+      testsToRun: [],
+      signals: input.signals,
+      llm: true,
+      edits: [built.edit],
+    };
+    const invalid = validateProposal(single, input.docs, files, input.sections);
+    if (invalid) {
+      skipped.push(`${label}: proposal_validation_failed: ${invalid}`);
+      continue;
+    }
+    edits.push(built.edit);
+  }
+  if (edits.length === 0 && skipped.length > 0) {
+    return rejected(provider, skipped.join(" | "));
+  }
+  const proposal: Proposal = {
+    impactStatement: parsed.impactStatement,
+    uncertainties: [
+      ...(parsed.uncertainties ?? []),
+      ...skipped.map((note) => `Skipped edit, review manually: ${note}`),
+    ],
+    testsToRun: parsed.testsToRun ?? [],
+    signals: input.signals,
+    llm: true,
+    edits,
+  };
+  // `reason` on a non-null proposal means "partially accepted"; callers may retry the skipped edits.
+  return { proposal, reason: skipped.length ? skipped.join(" | ") : null };
 }
 
 function changedFiles(files: ReturnType<typeof parseDiff>) {
@@ -388,7 +576,7 @@ async function requestModel(
 function parseImpactReport(raw: string): { report?: ImpactReport; reason?: string } {
   let value: unknown;
   try {
-    value = JSON.parse(stripJsonFence(raw));
+    value = parseModelJson(raw);
   } catch (error) {
     return { reason: `invalid_json: ${error instanceof Error ? error.message : "parse failed"}` };
   }
@@ -446,8 +634,8 @@ async function analyzeImpactReport(
   await onProgress?.("Pass 1/3: Analyzing release diff");
   const prompt = JSON.stringify({
     changeSummary: input.changeSummary,
-    diffText: input.diffText.slice(
-      0,
+    diffText: prepareDiffForLLM(
+      input.diffText,
       provider === "ollama" ? 20_000 : MAX_ANALYSIS_DIFF_CHARS
     ),
     sectionIndex: compactSectionIndex(input.sections),
@@ -668,7 +856,7 @@ async function selfAuditProposal(
     }
     let audit: { approved?: boolean; content?: string; reason?: string };
     try {
-      audit = JSON.parse(stripJsonFence(response.raw)) as typeof audit;
+      audit = parseModelJson(response.raw) as typeof audit;
     } catch (error) {
       console.warn(
         "[docline] Self-audit returned invalid JSON; keeping validated draft:",
