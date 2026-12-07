@@ -182,9 +182,19 @@ const LLM_SKIP_PATH =
  * assets), cap each file so one huge file cannot eat the budget, then fill the budget file
  * by file instead of blindly slicing the first N characters.
  */
-export function prepareDiffForLLM(diffText: string, maxChars: number, perFileChars = 4_000): string {
+function diffFilePriority(path: string): number {
+  if (/(^|\/)(server|index|main)\.[tj]sx?$|(^|\/)(api|routes|controllers|handlers|schema|models)\/|\.env|package\.json|dockerfile/i.test(path)) {
+    return 0; // Backend, API routes, schemas, env/config always first
+  }
+  if (/\.(ts|tsx|js|jsx|py|go|rs|java|rb)$/i.test(path)) return 1; // Other app logic
+  if (/\.html?$|readme\.md$/i.test(path)) return 2; // UI pages & README
+  if (/\.(css|scss|less|sass)$/i.test(path)) return 4; // CSS last (rarely changes docs)
+  return 3;
+}
+
+export function prepareDiffForLLM(diffText: string, maxChars: number, perFileChars = 3_000): string {
   const pathOf = (block: string) => /^diff --git a\/(.+?) b\//.exec(block)?.[1] ?? "";
-  const kept: { path: string; text: string }[] = [];
+  const kept: { path: string; text: string; priority: number }[] = [];
   const omitted: string[] = [];
   for (const block of diffText.split(/^(?=diff --git )/m)) {
     const path = pathOf(block);
@@ -193,11 +203,15 @@ export function prepareDiffForLLM(diffText: string, maxChars: number, perFileCha
       omitted.push(path);
       continue;
     }
+    const priority = diffFilePriority(path);
+    const cap = priority === 0 ? 5_500 : perFileChars;
     kept.push({
       path,
-      text: block.length > perFileChars ? `${block.slice(0, perFileChars)}\n[... diff for this file truncated ...]\n` : block,
+      priority,
+      text: block.length > cap ? `${block.slice(0, cap)}\n[... diff for this file truncated ...]\n` : block,
     });
   }
+  kept.sort((a, b) => a.priority - b.priority);
   let out = "";
   for (const file of kept) {
     if (out.length + file.text.length > maxChars) {
