@@ -3,6 +3,8 @@
 // -> assemble proposal -> validate. Mirrors the review-behavior contract:
 // bounded inputs, evidence-linked edits, human-reviewable output only.
 
+import { load as loadYaml } from "js-yaml";
+
 export type SignalKind = "endpoint" | "endpoint_removed" | "symbol" | "env" | "version" | "deprecation";
 export type DocumentKind = "api" | "developer" | "user" | "blog" | "other";
 
@@ -67,7 +69,7 @@ const MAX_DIFF_BYTES = 250_000;
 export class DiffLimitError extends Error {}
 
 // Lockfiles, generated code, tests and docs trees don't carry product signals.
-const NOISE_PATH = /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lock(b)?|composer\.lock|Gemfile\.lock|poetry\.lock)$|\.lock$|\.(test|spec)\.[tj]sx?$|(^|\/)__tests__\/(.*)$|(^|\/)tests?\/(.*)$|^docs\/(.*)$/i;
+export const NOISE_PATH = /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lock(b)?|composer\.lock|Gemfile\.lock|poetry\.lock)$|\.lock$|\.(test|spec)\.[tj]sx?$|(^|\/)__tests__\/(.*)$|(^|\/)tests?\/(.*)$|^docs\/(.*)$/i;
 
 const ENV_BLOCKLIST = new Set([
   "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "HTTP", "HTTPS",
@@ -1001,6 +1003,20 @@ export function validateProposal(
         const quoteCount = [...line.slice(quoteStart)].filter((character) => character === "'").length;
         if (quoteCount % 2 !== 0) {
           return `Edit in ${e.docPath} contains an unbalanced single quote.`;
+        }
+      }
+      // Real parse of the spliced document (regex checks cannot catch bad indentation).
+      // Only enforced when the original document parsed cleanly, so templated YAML is not blocked.
+      if (e.action !== "create" && e.before && doc.content.includes(e.before)) {
+        let originalParses = true;
+        try { loadYaml(doc.content); } catch { originalParses = false; }
+        if (originalParses) {
+          try {
+            loadYaml(doc.content.replace(e.before, () => e.after));
+          } catch (error) {
+            const why = error instanceof Error ? error.message.split("\n")[0] : "parse error";
+            return `Edit in ${e.docPath} would make the document invalid YAML (${why}).`;
+          }
         }
       }
     }

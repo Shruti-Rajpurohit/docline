@@ -333,7 +333,7 @@ async function requestModel(
           const detail = (await response.text().catch(() => "")).slice(0, 200);
           return {
             reason: `openrouter_rate_limited (429): ${detail || "selected free/cloud model is temporarily busy"}`,
-          };
+          }; 
         }
         if (!response.ok) {
           const detail = (await response.text().catch(() => "")).slice(0, 200);
