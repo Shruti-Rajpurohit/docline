@@ -100,7 +100,7 @@ async function executeJob(job: QueueRow): Promise<{ sessionId: string; status: s
       truncated: payload.truncated === true,
       auditMode: payload.auditMode === "deep" ? "deep" : "standard",
       onProgress: reportJobProgress(job.id, job.organization_id),
-    });
+    }, { notifyOnCompletion: false });
   }
   if (job.job_type !== "github_push") {
     throw new Error(`Unsupported queued job type: ${job.job_type}`);
@@ -122,7 +122,7 @@ async function executeJob(job: QueueRow): Promise<{ sessionId: string; status: s
     deliveryId: requiredString(payload, "deliveryId"),
     truncated: payload.truncated === true,
     onProgress: reportJobProgress(job.id, job.organization_id),
-  });
+  }, { notifyOnCompletion: false });
 }
 
 async function sendCompletionNotification(
@@ -151,7 +151,7 @@ async function sendCompletionNotification(
     const credentials = await credentialsForOrganization(job.organization_id);
     const baseUrl = (process.env.APP_BASE_URL || "http://localhost:3000").replace(/\/+$/, "");
     await notifyRunComplete({
-      toEmail: credentials.notificationEmail || actor?.email,
+      toEmail: actor?.email,
       productName: session.productName || "Docline",
       title: session.title,
       status: result.status,

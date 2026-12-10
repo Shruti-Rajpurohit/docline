@@ -78,6 +78,11 @@ export function ActiveJobs() {
       <header className="border-b border-hairline px-5 py-3">
         <h2 className="kicker !mb-0">Active pipeline runs</h2>
       </header>
+      {jobs.some((job) => job.status === "QUEUED" || job.status === "RUNNING") && (
+        <div role="status" className="border-b border-mint/20 bg-mint-dim px-5 py-3 text-[11px] leading-relaxed text-snow/90">
+          Pipeline is running — this usually takes 1–3 minutes depending on diff size. You can safely keep working or close this tab; we&apos;ll notify you here and send an email as soon as your review is ready.
+        </div>
+      )}
       <div className="divide-y divide-hairline">
         {jobs.map((job) => (
           <div key={job.id} className="flex items-start gap-3 px-5 py-3">

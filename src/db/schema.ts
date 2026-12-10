@@ -7,14 +7,18 @@ import {
   index,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 
 export const organizations = pgTable("organizations", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
   slug: text("slug").notNull().unique(),
-  plan: text("plan").notNull().default("trial"),
-  runCredits: integer("run_credits").notNull().default(10),
+  plan: text("plan").notNull().default("free"),
+  runCredits: integer("run_credits").notNull().default(5),
   runsUsed: integer("runs_used").notNull().default(0),
+  creditsResetAt: timestamp("credits_reset_at", { withTimezone: true })
+    .notNull()
+    .default(sql`now() + interval '1 month'`),
   encryptedGithubToken: text("encrypted_github_token"),
   encryptedOpenrouterKey: text("encrypted_openrouter_key"),
   ollamaUrl: text("ollama_url").notNull().default(""),

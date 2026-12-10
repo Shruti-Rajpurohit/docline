@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
-import { organizations, pipelineJobs, products } from "@/db/schema";
+import { pipelineJobs, products } from "@/db/schema";
 import { and, eq } from "drizzle-orm";
 import { runPipeline, uid } from "@/lib/actions";
 import { resolveMachineActor, resolveRequestActor } from "@/lib/identity";
 import { readRequestBodyText } from "@/lib/request-body";
+import { refreshMonthlyCredits } from "@/lib/plans";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 180;
@@ -40,8 +41,7 @@ export async function POST(req: Request) {
       eq(products.organizationId, actor.organizationId)
     ));
     if (!product) return NextResponse.json({ error: "Unknown product." }, { status: 404 });
-    const [organization] = await db.select({ runCredits: organizations.runCredits })
-      .from(organizations).where(eq(organizations.id, actor.organizationId));
+    const organization = await refreshMonthlyCredits(actor.organizationId);
     if (!organization) return NextResponse.json({ error: "Workspace not found." }, { status: 404 });
     if (organization.runCredits === 0) {
       return NextResponse.json(

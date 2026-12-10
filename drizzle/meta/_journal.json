@@ -57,6 +57,13 @@
       "when": 1796532941232,
       "tag": "0007_password_reset_tokens",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1796899588741,
+      "tag": "0008_monthly_plan_credits",
+      "breakpoints": true
     }
   ]
 }

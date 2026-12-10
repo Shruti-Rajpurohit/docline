@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { asc, eq } from "drizzle-orm";
 import { db } from "@/db";
-import { users } from "@/db/schema";
+import { organizations, users } from "@/db/schema";
+import { refreshMonthlyCredits } from "@/lib/plans";
 import {
   clearSessionCookieHeader,
   isSsoMode,
@@ -14,13 +15,36 @@ export const dynamic = "force-dynamic";
 /** GET: who am I? In demo mode also lists the workspace users you can assume. */
 export async function GET(req: Request) {
   const actor = await resolveRequestActor(req);
-  let demoUsers: { id: string; name: string; role: string }[] | undefined;
+  let workspace: {
+    name: string;
+    plan: string;
+    planName: string;
+    runCredits: number;
+    monthlyRuns: number;
+    creditsResetAt: string;
+  } | null = null;
+  if (actor) {
+    const credits = await refreshMonthlyCredits(actor.organizationId);
+    const [organization] = await db.select({ name: organizations.name })
+      .from(organizations).where(eq(organizations.id, actor.organizationId));
+    if (credits && organization) {
+      workspace = {
+        name: organization.name,
+        plan: credits.plan.id,
+        planName: credits.plan.name,
+        runCredits: credits.runCredits,
+        monthlyRuns: credits.plan.monthlyRuns,
+        creditsResetAt: credits.creditsResetAt.toISOString(),
+      };
+    }
+  }
+  let demoUsers: { id: string; name: string; role: string; email: string }[] | undefined;
   const demoAllowed =
     !isSsoMode() &&
     (process.env.NODE_ENV !== "production" || process.env.DOCLINE_DEMO_MODE === "1");
   if (demoAllowed) {
     const query = db
-      .select({ id: users.id, name: users.name, role: users.role })
+      .select({ id: users.id, name: users.name, role: users.role, email: users.email })
       .from(users)
       .orderBy(asc(users.name));
     demoUsers = await (actor
@@ -29,6 +53,7 @@ export async function GET(req: Request) {
   }
   return NextResponse.json({
     actor,
+    workspace,
     mode: isSsoMode() ? "sso" : "demo",
     demoUsers,
     demoAllowed,
@@ -59,7 +84,7 @@ export async function POST(req: Request) {
   }
   const actor = await resolveRequestActor(req);
   const rows = await db
-    .select({ id: users.id, name: users.name, role: users.role })
+    .select({ id: users.id, name: users.name, role: users.role, email: users.email })
     .from(users)
     .where(eq(users.organizationId, actor?.organizationId ?? "org-default"));
   const user = rows.find((u) => u.id === userId);

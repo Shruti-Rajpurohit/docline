@@ -1,10 +1,11 @@
 import { db } from "@/db";
-import { products, toneProfiles } from "@/db/schema";
+import { organizations, products, toneProfiles } from "@/db/schema";
 import { ensureWorkspaceBootstrap } from "@/lib/seed";
 import { PageHeader } from "@/components/page-header";
 import { ProductManager } from "@/components/product-manager";
 import { eq, inArray } from "drizzle-orm";
 import { resolvePageActor } from "@/lib/identity";
+import { getPlanConfig, refreshMonthlyCredits } from "@/lib/plans";
 
 export const dynamic = "force-dynamic";
 
@@ -14,6 +15,10 @@ export default async function ProductsPage() {
   await ensureWorkspaceBootstrap();
   const productRows = await db.select().from(products)
     .where(eq(products.organizationId, actor.organizationId)).orderBy(products.name);
+  const [organization] = await db.select({ plan: organizations.plan })
+    .from(organizations).where(eq(organizations.id, actor.organizationId));
+  const quota = await refreshMonthlyCredits(actor.organizationId);
+  const maxProducts = organization ? getPlanConfig(organization.plan).maxProducts : 1;
   const tones = productRows.length
     ? await db.select().from(toneProfiles)
         .where(inArray(toneProfiles.productId, productRows.map((product) => product.id)))
@@ -32,7 +37,7 @@ export default async function ProductsPage() {
           voice: tone?.voice ?? "Direct and plain",
           rules: tone?.rules ?? [],
         };
-      })} />
+      })} productLimit={maxProducts} planName={quota?.plan.name ?? "Free"} />
     </div>
   );
 }

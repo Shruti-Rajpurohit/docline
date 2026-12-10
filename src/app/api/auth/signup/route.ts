@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { organizations, users } from "@/db/schema";
 import { hashPassword, isSsoMode, sessionCookieHeader } from "@/lib/identity";
+import { nextCreditsReset } from "@/lib/plans";
 
 export const dynamic = "force-dynamic";
 
@@ -44,9 +45,10 @@ export async function POST(req: Request) {
         id: organizationId,
         name: workspaceName,
         slug: organizationSlug,
-        plan: "trial",
-        runCredits: 10,
+        plan: "free",
+        runCredits: 5,
         runsUsed: 0,
+        creditsResetAt: nextCreditsReset(new Date()),
       });
       await tx.insert(users).values({
         id: userId,

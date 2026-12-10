@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   BookOpen,
   CircleDollarSign,
@@ -32,6 +32,16 @@ export interface IdentityUser {
   id: string;
   name: string;
   role: string;
+  email: string;
+}
+
+interface WorkspaceSummary {
+  name: string;
+  plan: string;
+  planName: string;
+  runCredits: number;
+  monthlyRuns: number;
+  creditsResetAt: string;
 }
 
 const ROLE_ORDER: Role[] = ["WRITER", "REVIEWER", "APPROVER"];
@@ -48,6 +58,7 @@ const RoleContext = createContext<{
   demoUsers: IdentityUser[];
   mode: "demo" | "sso";
   demoAllowed: boolean;
+  workspace: WorkspaceSummary | null;
   loading: boolean;
   signIn: (userId: string) => Promise<void>;
   signOut: () => Promise<void>;
@@ -57,6 +68,7 @@ const RoleContext = createContext<{
   demoUsers: [],
   mode: "demo",
   demoAllowed: false,
+  workspace: null,
   loading: true,
   signIn: async () => {},
   signOut: async () => {},
@@ -107,12 +119,15 @@ export function Shell({
   authFallback: ReactNode;
 }) {
   const pathname = usePathname();
+  const router = useRouter();
   const [actor, setActor] = useState<IdentityUser | null>(null);
   const [demoUsers, setDemoUsers] = useState<IdentityUser[]>([]);
   const [mode, setMode] = useState<"demo" | "sso">("demo");
   const [demoAllowed, setDemoAllowed] = useState(false);
+  const [workspace, setWorkspace] = useState<WorkspaceSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [signOutError, setSignOutError] = useState("");
 
   useEffect(() => {
     const savedTheme = window.localStorage.getItem("docline-theme");
@@ -143,12 +158,13 @@ export function Shell({
     let cancelled = false;
     fetch("/api/identity")
       .then((r) => r.json())
-      .then((data: { actor: IdentityUser | null; mode: "demo" | "sso"; demoUsers?: IdentityUser[]; demoAllowed?: boolean }) => {
+      .then((data: { actor: IdentityUser | null; mode: "demo" | "sso"; demoUsers?: IdentityUser[]; demoAllowed?: boolean; workspace?: WorkspaceSummary | null }) => {
         if (cancelled) return;
         setActor(data.actor);
         setMode(data.mode ?? "demo");
         setDemoUsers(data.demoUsers ?? []);
         setDemoAllowed(data.demoAllowed === true);
+        setWorkspace(data.workspace ?? null);
         setLoading(false);
       })
       .catch(() => !cancelled && setLoading(false));
@@ -170,14 +186,18 @@ export function Shell({
   };
 
   const signOut = async () => {
-    await fetch("/api/identity", { method: "DELETE" });
+    const response = await fetch("/api/auth/logout", { method: "POST" });
+    if (!response.ok) throw new Error("Could not sign out.");
     setActor(null);
+    setWorkspace(null);
+    router.replace("/");
+    router.refresh();
   };
 
   const role = (actor?.role as Role | null) ?? null;
 
   return (
-    <RoleContext.Provider value={{ actor, role, demoUsers, mode, demoAllowed, loading, signIn, signOut }}>
+    <RoleContext.Provider value={{ actor, role, demoUsers, mode, demoAllowed, workspace, loading, signIn, signOut }}>
       <div className="min-h-screen bg-ink">
         {mobileNavOpen && (
           <button
@@ -283,13 +303,44 @@ export function Shell({
               })}
             </div>
             </>}
-            <div className="mt-3 px-1 pb-1">
+            <div className="mt-3 rounded-xl border border-hairline bg-panel-2 p-3">
               {actor ? (
                 <>
-                  <div className="text-[12px] font-medium text-snow/90">{actor.name}</div>
-                  <div className="font-mono text-[10px] text-fog">
-                    {actor.role.toLowerCase()} · signed session
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="truncate text-[12px] font-medium text-snow/90">{actor.name}</div>
+                      <div className="truncate font-mono text-[9.5px] text-fog">{actor.email}</div>
+                    </div>
+                    {workspace && (
+                      <Link href="/billing" className="shrink-0 rounded-full border border-mint/30 bg-mint-dim px-2 py-0.5 text-[9px] font-medium text-mint">
+                        {workspace.planName}
+                      </Link>
+                    )}
                   </div>
+                  {workspace && (
+                    <div className="mt-2 text-[10px] text-fog">
+                      {workspace.runCredits === -1
+                        ? "Unlimited runs"
+                        : `${workspace.runCredits}/${workspace.monthlyRuns} runs this month`}
+                    </div>
+                  )}
+                  {mode !== "sso" && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSignOutError("");
+                          void signOut().catch((error: unknown) => {
+                            setSignOutError(error instanceof Error ? error.message : "Could not sign out.");
+                          });
+                        }}
+                        className="mt-2 w-full rounded-md border border-hairline px-2 py-1.5 text-left text-[10px] text-fog transition-colors hover:border-hairline-2 hover:text-snow"
+                      >
+                        Sign out
+                      </button>
+                      {signOutError && <p role="alert" className="mt-1 text-[10px] text-coral">{signOutError}</p>}
+                    </>
+                  )}
                 </>
               ) : (
                 <>

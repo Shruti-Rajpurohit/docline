@@ -28,6 +28,8 @@ import { tryOllama, tryOpenRouter, type ProgressCallback } from "@/lib/pipeline/
 import { publishLocalFiles } from "@/lib/pipeline/local-publisher";
 import type { Actor } from "@/lib/identity";
 import { credentialsForOrganization } from "@/lib/org-settings";
+import { refreshMonthlyCredits } from "@/lib/plans";
+import { notifyRunComplete } from "@/lib/notifications";
 
 export const uid = () => crypto.randomUUID();
 
@@ -114,7 +116,7 @@ export interface RunInput {
  */
 export async function runPipeline(
   input: RunInput,
-  opts: { at?: Date } = {}
+  opts: { at?: Date; notifyOnCompletion?: boolean } = {}
 ): Promise<{ sessionId: string; status: string }> {
   const at = opts.at ?? new Date();
   const actor = input.actor;
@@ -138,8 +140,7 @@ export async function runPipeline(
     eq(products.organizationId, organizationId)
   ));
   if (!product) throw new Error("Unknown product.");
-  const [organization] = await db.select({ runCredits: organizations.runCredits })
-    .from(organizations).where(eq(organizations.id, organizationId));
+  const organization = await refreshMonthlyCredits(organizationId);
   if (!organization) throw new Error("Workspace not found.");
   if (organization.runCredits === 0) {
     throw new Error("No run credits remaining — visit Plans & Credits to top up");
@@ -250,6 +251,8 @@ export async function runPipeline(
 
   await input.onProgress?.("Saving review session");
   const sessionId = uid();
+  const title = input.title ??
+    `${product.name} ${input.headRevision}${input.changeSummary ? ` — ${input.changeSummary.split(".")[0].slice(0, 72)}` : ""}`;
   await db.transaction(async (tx) => {
     if (status === "AWAITING_REVIEW") {
       const debited = await tx.update(organizations).set({
@@ -267,9 +270,7 @@ export async function runPipeline(
       id: sessionId,
       organizationId,
       productId: product.id,
-      title:
-        input.title ??
-        `${product.name} ${input.headRevision}${input.changeSummary ? ` — ${input.changeSummary.split(".")[0].slice(0, 72)}` : ""}`,
+      title,
       status,
       triggerType: input.triggerType,
       baseRevision: input.baseRevision,
@@ -333,6 +334,26 @@ export async function runPipeline(
     ...(providerNote ? { note: providerNote } : {}),
     ...(invalid ? { invalid } : {}),
   }, new Date(at.getTime() - spacing[3]), undefined, organizationId);
+
+  if (opts.notifyOnCompletion !== false) {
+    try {
+      const baseUrl = (process.env.APP_BASE_URL || "http://localhost:3000").replace(/\/+$/, "");
+      await notifyRunComplete({
+        toEmail: actor?.email,
+        productName: product.name,
+        title,
+        status,
+        sessionUrl: `${baseUrl}/sessions/${encodeURIComponent(sessionId)}`,
+        notificationEmail: credentials.notificationEmail,
+        slackWebhookUrl: credentials.slackWebhookUrl,
+      });
+    } catch (error) {
+      console.error("[docline] run completion notification failed", {
+        sessionId,
+        error: error instanceof Error ? error.message : "unknown notification error",
+      });
+    }
+  }
 
   return { sessionId, status };
 }

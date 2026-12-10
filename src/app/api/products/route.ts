@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
-import { products, toneProfiles } from "@/db/schema";
-import { eq } from "drizzle-orm";
+import { organizations, products, toneProfiles } from "@/db/schema";
+import { count, eq } from "drizzle-orm";
 import { resolveRequestActor } from "@/lib/identity";
 import { readRequestBodyText } from "@/lib/request-body";
 import { normalizeDocsRoot } from "@/lib/pipeline/docs";
+import { getPlanConfig } from "@/lib/plans";
 
 export const dynamic = "force-dynamic";
 
@@ -141,8 +142,23 @@ export async function POST(req: Request) {
   }
 
   const id = crypto.randomUUID();
+  let productLimitReached = false;
   try {
     await db.transaction(async (tx) => {
+      const [organization] = await tx.select({ plan: organizations.plan })
+        .from(organizations)
+        .where(eq(organizations.id, actor.organizationId))
+        .for("update");
+      if (!organization) throw new Error("Workspace not found.");
+      const plan = getPlanConfig(organization.plan);
+      if (plan.maxProducts !== null) {
+        const [usage] = await tx.select({ value: count() }).from(products)
+          .where(eq(products.organizationId, actor.organizationId));
+        if (Number(usage?.value ?? 0) >= plan.maxProducts) {
+          productLimitReached = true;
+          return;
+        }
+      }
       await tx.insert(products).values({
         id,
         organizationId: actor.organizationId,
@@ -166,6 +182,14 @@ export async function POST(req: Request) {
         rules: input.rules,
       });
     });
+    if (productLimitReached) {
+      const [organization] = await db.select({ plan: organizations.plan })
+        .from(organizations).where(eq(organizations.id, actor.organizationId));
+      const planName = organization ? getPlanConfig(organization.plan).name : "current";
+      return NextResponse.json({
+        error: `Your ${planName} plan has reached its product limit. Visit Plans & Credits to upgrade.`,
+      }, { status: 403 });
+    }
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "23505") {
       return NextResponse.json({ error: "A product with this slug already exists." }, { status: 409 });

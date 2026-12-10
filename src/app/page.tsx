@@ -1,8 +1,8 @@
 import Link from "next/link";
-import { desc, eq, inArray } from "drizzle-orm";
+import { and, count, desc, eq, inArray } from "drizzle-orm";
 import { ArrowRight, ArrowUpRight } from "lucide-react";
 import { db } from "@/db";
-import { auditEvents, documentEdits, documents, products, sessions, users } from "@/db/schema";
+import { auditEvents, documentEdits, documents, organizations, products, sessions, users } from "@/db/schema";
 import { ensureWorkspaceBootstrap } from "@/lib/seed";
 import { PageHeader } from "@/components/page-header";
 import { ActiveJobs } from "@/components/active-jobs";
@@ -10,6 +10,7 @@ import { PipelineFlow } from "@/components/pipeline-flow";
 import { Avatar, Counter, Reveal, StatusChip } from "@/components/ui";
 import { relativeTime } from "@/lib/time";
 import { resolvePageActor } from "@/lib/identity";
+import { OnboardingChecklist } from "@/components/onboarding-checklist";
 
 export const dynamic = "force-dynamic";
 
@@ -55,6 +56,25 @@ export default async function OverviewPage() {
     .where(eq(documents.organizationId, actor.organizationId));
   const allProducts = await db.select().from(products)
     .where(eq(products.organizationId, actor.organizationId));
+  const [organization] = await db.select({
+    encryptedGithubToken: organizations.encryptedGithubToken,
+    encryptedOpenrouterKey: organizations.encryptedOpenrouterKey,
+    ollamaUrl: organizations.ollamaUrl,
+  }).from(organizations).where(eq(organizations.id, actor.organizationId));
+  const [sessionCount] = await db.select({ value: count() }).from(sessions)
+    .where(eq(sessions.organizationId, actor.organizationId));
+  const [reviewedSessionCount] = await db.select({ value: count() }).from(sessions)
+    .where(and(
+      eq(sessions.organizationId, actor.organizationId),
+      inArray(sessions.status, ["APPROVED", "PUBLISHED"])
+    ));
+  const [latestReviewedSession] = await db.select({ id: sessions.id }).from(sessions)
+    .where(and(
+      eq(sessions.organizationId, actor.organizationId),
+      inArray(sessions.status, ["APPROVED", "PUBLISHED"])
+    ))
+    .orderBy(desc(sessions.updatedAt))
+    .limit(1);
 
   // Request-time clock for a Server Component: this module renders once per
   // request (force-dynamic), so a single `now` snapshot is correct here.
@@ -125,6 +145,39 @@ export default async function OverviewPage() {
   return (
     <div>
       <ActiveJobs />
+      <OnboardingChecklist
+        organizationId={actor.organizationId}
+        steps={[
+          {
+            id: "product",
+            title: "Add your first product",
+            description: "Connect a source repository and choose where documentation lives.",
+            href: "/products",
+            done: allProducts.length >= 1,
+          },
+          {
+            id: "integrations",
+            title: "Connect GitHub token & AI API key",
+            description: "Save organization credentials to enable private repository and AI workflows.",
+            href: "/settings",
+            done: Boolean(organization?.encryptedGithubToken || organization?.encryptedOpenrouterKey || organization?.ollamaUrl),
+          },
+          {
+            id: "run",
+            title: "Start your first pipeline run",
+            description: "Analyze a release diff and draft changes for human review.",
+            href: "/runs/new",
+            done: Number(sessionCount?.value ?? 0) >= 1,
+          },
+          {
+            id: "review",
+            title: "Review & open a Pull Request",
+            description: "Approve a proposed patch and publish it through your configured workflow.",
+            href: latestReviewedSession ? `/sessions/${latestReviewedSession.id}` : "/help",
+            done: Number(reviewedSessionCount?.value ?? 0) > 0,
+          },
+        ]}
+      />
       <PageHeader
         kicker="workspace"
         title="Documentation that keeps up with the code."

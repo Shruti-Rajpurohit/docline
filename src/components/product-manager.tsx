@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { RefreshCw, Save, Trash2 } from "lucide-react";
 
 export interface ManagedProduct {
@@ -41,7 +42,15 @@ const EMPTY: Omit<ManagedProduct, "id"> = {
 
 const fieldClass = "w-full rounded-lg border border-hairline bg-ink px-3 py-2 text-[12.5px] text-snow";
 
-export function ProductManager({ products }: { products: ManagedProduct[] }) {
+export function ProductManager({
+  products,
+  productLimit,
+  planName,
+}: {
+  products: ManagedProduct[];
+  productLimit: number | null;
+  planName: string;
+}) {
   const router = useRouter();
   const [selectedId, setSelectedId] = useState("");
   const selected = products.find((product) => product.id === selectedId);
@@ -50,6 +59,7 @@ export function ProductManager({ products }: { products: ManagedProduct[] }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const productLimitReached = productLimit !== null && products.length >= productLimit;
 
   function choose(id: string) {
     setSelectedId(id);
@@ -141,7 +151,10 @@ export function ProductManager({ products }: { products: ManagedProduct[] }) {
   return (
     <div className="grid gap-5 lg:grid-cols-[260px_1fr]">
       <aside className="card h-fit p-4">
-        <h2 className="mb-3 text-[14px] font-semibold text-snow">Products</h2>
+        <h2 className="text-[14px] font-semibold text-snow">Products</h2>
+        <p className="mb-3 mt-1 text-[11px] text-fog">
+          {products.length} / {productLimit === null ? "Unlimited" : productLimit} products used
+        </p>
         <div className="space-y-1">
           {products.map((product) => (
             <button
@@ -154,11 +167,18 @@ export function ProductManager({ products }: { products: ManagedProduct[] }) {
           ))}
           <button
             onClick={() => choose("")}
-            className="w-full rounded-lg border border-dashed border-hairline px-3 py-2 text-left text-[12px] text-mint"
+            disabled={productLimitReached}
+            className="w-full rounded-lg border border-dashed border-hairline px-3 py-2 text-left text-[12px] text-mint disabled:cursor-not-allowed disabled:opacity-50"
           >
             + Add product
           </button>
         </div>
+        {productLimitReached && (
+          <p className="mt-3 rounded-lg bg-panel-2 p-3 text-[11px] leading-relaxed text-fog">
+            Your {planName} plan has reached its product limit.{" "}
+            <Link href="/billing" className="font-medium text-mint underline">View upgrade options</Link>.
+          </p>
+        )}
       </aside>
 
       <form onSubmit={submit} className="card space-y-4 p-5">
@@ -220,7 +240,7 @@ export function ProductManager({ products }: { products: ManagedProduct[] }) {
         {error && <p role="alert" className="text-[12px] text-coral">{error}</p>}
         {message && <p role="status" className="text-[12px] text-mint">{message}</p>}
         <div className="flex flex-wrap gap-2">
-          <button disabled={busy} className="inline-flex items-center gap-2 rounded-lg bg-mint px-4 py-2 text-[12px] font-semibold text-ink disabled:opacity-50">
+          <button disabled={busy || (!selected && productLimitReached)} className="inline-flex items-center gap-2 rounded-lg bg-mint px-4 py-2 text-[12px] font-semibold text-ink disabled:opacity-50">
             <Save size={13} /> {busy ? "Saving…" : selected ? "Save product" : "Create product"}
           </button>
           {selected && (
