@@ -9,7 +9,9 @@ import { credentialsForOrganization } from "@/lib/org-settings";
 import {
   classifyDocumentKind,
   documentTitle,
+  isCandidateApiSpecPath,
   isDocumentationFile,
+  isOpenApiContent,
   normalizeDocsRoot,
   resolveRepositoryPath,
 } from "@/lib/pipeline/docs";
@@ -19,6 +21,11 @@ const MAX_FILES = 1000;
 const MAX_FILE_BYTES = 1_000_000;
 
 type SyncFile = { path: string; content: string };
+
+function shouldSyncFile(path: string, content: string): boolean {
+  if (isCandidateApiSpecPath(path)) return isOpenApiContent(path, content);
+  return isDocumentationFile(path);
+}
 
 function repoDetails(value: string) {
   const ssh = /^git@([^:]+):(.+?)(?:\.git)?$/.exec(value);
@@ -51,18 +58,22 @@ async function githubJson<T>(url: string, token: string): Promise<T> {
 async function readLocalFiles(repositoryPath: string, root: string): Promise<SyncFile[]> {
   const docsDirectory = resolve(repositoryPath, root);
   const files: SyncFile[] = [];
+  let candidatesRead = 0;
   async function walk(directory: string): Promise<void> {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       const path = join(directory, entry.name);
       if (entry.isDirectory()) {
         await walk(path);
-      } else if (entry.isFile() && isDocumentationFile(path)) {
-        if (files.length >= MAX_FILES) throw new Error(`Documentation sync is limited to ${MAX_FILES} files.`);
+      } else if (entry.isFile() && (isDocumentationFile(path) || isCandidateApiSpecPath(path))) {
+        candidatesRead++;
+        if (candidatesRead > MAX_FILES) throw new Error(`Documentation sync is limited to ${MAX_FILES} candidate files.`);
         const content = await readFile(path);
         if (content.byteLength > MAX_FILE_BYTES) {
           throw new Error(`Documentation file exceeds the 1 MB sync limit: ${relative(repositoryPath, path)}`);
         }
-        files.push({ path: relative(repositoryPath, path).split("\\").join("/"), content: content.toString("utf8") });
+        const relativePath = relative(repositoryPath, path).split("\\").join("/");
+        const text = content.toString("utf8");
+        if (shouldSyncFile(relativePath, text)) files.push({ path: relativePath, content: text });
       }
     }
   }
@@ -82,7 +93,7 @@ async function readGitHubFiles(repoUrl: string, docsRoot: string, token: string)
   const root = docsRoot.replace(/\/+$/, "");
   const candidates = tree.tree.filter((item) =>
     item.type === "blob" &&
-    isDocumentationFile(item.path) &&
+    (isDocumentationFile(item.path) || isCandidateApiSpecPath(item.path)) &&
     (!root || item.path.startsWith(`${root}/`))
   );
   if (candidates.some((item) => (item.size ?? 0) > MAX_FILE_BYTES)) {
@@ -106,7 +117,8 @@ async function readGitHubFiles(repoUrl: string, docsRoot: string, token: string)
     }
     const content = Buffer.from(file.content.replace(/\n/g, ""), "base64");
     if (content.byteLength > MAX_FILE_BYTES) throw new Error(`Documentation file exceeds the 1 MB sync limit: ${item.path}`);
-    files.push({ path: item.path, content: content.toString("utf8") });
+    const text = content.toString("utf8");
+    if (shouldSyncFile(item.path, text)) files.push({ path: item.path, content: text });
   }
   return files;
 }
@@ -139,6 +151,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const syncedAt = new Date();
     await db.transaction(async (tx) => {
       for (const file of files) {
+        const docKind = classifyDocumentKind(file.path, file.content);
         const [existing] = await tx.select().from(documents)
           .where(and(
             eq(documents.productId, product.id),
@@ -153,7 +166,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
             path: file.path,
             title: documentTitle(file.path, file.content),
             format: file.path.slice(file.path.lastIndexOf(".") + 1).toLowerCase(),
-            docKind: classifyDocumentKind(file.path),
+            docKind,
             content: file.content,
             version: 1,
             createdAt: syncedAt,
@@ -163,11 +176,16 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           await tx.update(documents).set({
             title: documentTitle(file.path, file.content),
             format: file.path.slice(file.path.lastIndexOf(".") + 1).toLowerCase(),
-            docKind: classifyDocumentKind(file.path),
+            docKind,
             content: file.content,
             version: existing.version + 1,
             updatedAt: syncedAt,
           }).where(and(
+            eq(documents.id, existing.id),
+            eq(documents.organizationId, actor.organizationId)
+          ));
+        } else if (existing.docKind !== docKind) {
+          await tx.update(documents).set({ docKind }).where(and(
             eq(documents.id, existing.id),
             eq(documents.organizationId, actor.organizationId)
           ));

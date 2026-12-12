@@ -4,6 +4,7 @@
 // bounded inputs, evidence-linked edits, human-reviewable output only.
 
 import { load as loadYaml } from "js-yaml";
+import { isOpenApiContent } from "@/lib/pipeline/docs";
 
 export type SignalKind = "endpoint" | "endpoint_removed" | "symbol" | "env" | "version" | "deprecation";
 export type DocumentKind = "api" | "developer" | "user" | "blog" | "other";
@@ -246,7 +247,7 @@ export function extractSignals(files: DiffFile[]): Signal[] {
   return [...rest, ...versions.slice(0, 2)];
 }
 
-/** Split markdown into headed sections. body is an exact slice of content. */
+/** Split supported documentation formats into headed sections with exact source slices. */
 export function splitSections(doc: {
   id: string;
   path: string;
@@ -255,17 +256,55 @@ export function splitSections(doc: {
   version: number;
   docKind?: string;
 }): DocSection[] {
-  if (isOpenApiSpecPath(doc.path)) return splitOpenApiSections(doc);
+  if (isOpenApiSpecPath(doc.path, doc.content)) return splitOpenApiSections(doc);
   const lines = doc.content.split("\n");
   const marks: { idx: number; level: number; heading: string }[] = [];
-  let inFence = false;
-  lines.forEach((l, idx) => {
-    // '#' inside a fenced code block is a comment or output, not a heading.
-    if (/^\s*(```|~~~)/.test(l)) { inFence = !inFence; return; }
-    if (inFence) return;
-    const m = /^(#{1,4})\s+(.*)$/.exec(l);
-    if (m) marks.push({ idx, level: m[1].length, heading: m[2].trim() });
-  });
+  const extension = doc.path.slice(doc.path.lastIndexOf(".")).toLowerCase();
+  if (extension === ".adoc" || extension === ".asciidoc") {
+    let fence: string | null = null;
+    lines.forEach((line, idx) => {
+      const trimmed = line.trim();
+      if (trimmed === "----" || trimmed === "....") {
+        if (fence === trimmed) fence = null;
+        else if (fence === null) fence = trimmed;
+        return;
+      }
+      if (fence !== null) return;
+      const match = /^(={1,4})\s+(.+)$/.exec(line);
+      if (match) marks.push({ idx, level: match[1].length, heading: match[2].trim() });
+    });
+  } else if (extension === ".rst") {
+    const levelForMark: Record<string, number> = { "=": 1, "-": 2, "~": 3, "^": 4 };
+    for (let idx = 0; idx < lines.length - 1; idx++) {
+      const title = lines[idx].trim();
+      const underline = /^([=\-~^])\1+$/.exec(lines[idx + 1].trim());
+      if (title && underline && lines[idx + 1].trim().length >= title.length) {
+        marks.push({
+          idx,
+          level: levelForMark[underline[1]],
+          heading: title,
+        });
+        idx++;
+      }
+    }
+  } else {
+    let scanFrom = 0;
+    if (lines[0]?.replace(/^\uFEFF/, "").trim() === "---") {
+      const frontmatterEnd = lines.findIndex((line, idx) =>
+        idx > 0 && ["---", "..."].includes(line.trim())
+      );
+      scanFrom = frontmatterEnd >= 0 ? frontmatterEnd + 1 : lines.length;
+    }
+    let inFence = false;
+    lines.forEach((line, idx) => {
+      if (idx < scanFrom) return;
+      // '#' inside a fenced code block is a comment or output, not a heading.
+      if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; return; }
+      if (inFence) return;
+      const match = /^(#{1,4})\s+(.*)$/.exec(line);
+      if (match) marks.push({ idx, level: match[1].length, heading: match[2].trim() });
+    });
+  }
   const sections: DocSection[] = [];
   for (let i = 0; i < marks.length; i++) {
     const start = marks[i];
@@ -293,8 +332,9 @@ export function splitSections(doc: {
   return sections;
 }
 
-export function isOpenApiSpecPath(path: string): boolean {
-  return /(^|\/)(openapi|swagger)[^/]*\.(ya?ml|json)$/i.test(path);
+export function isOpenApiSpecPath(path: string, content?: string): boolean {
+  return (content !== undefined && isOpenApiContent(path, content)) ||
+    /(^|\/)(openapi|swagger|api[-_]?spec|asyncapi)[^/]*\.(ya?ml|json)$/i.test(path);
 }
 
 interface JsonMemberRange {
@@ -514,7 +554,7 @@ export function insertOpenApiPath(
   heading: string,
   pathItem: string
 ): string {
-  if (!isOpenApiSpecPath(docPath) || !heading.startsWith("paths:")) {
+  if (!isOpenApiSpecPath(docPath, content) || !heading.startsWith("paths:")) {
     return `${content.replace(/\s*$/, "")}\n\n${pathItem.trim()}\n`;
   }
   const lineEnding = content.includes("\r\n") ? "\r\n" : "\n";
@@ -1025,7 +1065,7 @@ export function validateProposal(
       if (allowedSections && !allowedSections.some((s) => s.docPath === e.docPath)) {
         return `New section target ${e.docPath} was not retrieved for this run.`;
       }
-      if (isOpenApiSpecPath(doc.path)) {
+      if (isOpenApiSpecPath(doc.path, doc.content)) {
         const document = {
           id: "",
           path: doc.path,
@@ -1056,9 +1096,18 @@ export function validateProposal(
           return `Create edit for ${e.docPath} must contain a valid OpenAPI YAML/JSON entry matching ${e.sectionHeading}.`;
         }
       } else {
-        const heading = new RegExp(`^#{1,4}\\s+${escapeRe(e.sectionHeading)}\\s*$`, "m");
-        if (heading.test(doc.content)) return `Section ${e.sectionHeading} already exists in ${e.docPath}.`;
-        if (!new RegExp(`^#{1,4}\\s+${escapeRe(e.sectionHeading)}\\s*(?:\\r?\\n|$)`).test(e.after)) {
+        const document = {
+          id: "",
+          path: doc.path,
+          title: "",
+          content: doc.content,
+          version: 0,
+        };
+        if (splitSections(document).some((section) => section.heading === e.sectionHeading)) {
+          return `Section ${e.sectionHeading} already exists in ${e.docPath}.`;
+        }
+        const editedDocument = { ...document, content: e.after };
+        if (!splitSections(editedDocument).some((section) => section.heading === e.sectionHeading)) {
           return `Create edit for ${e.docPath} must start with its new section heading.`;
         }
       }
@@ -1076,7 +1125,7 @@ export function validateProposal(
       // Uniqueness: replacing a repeated fragment would hit an arbitrary match.
       if (doc.content.split(e.before).length - 1 !== 1)
         return `Edit target in ${e.docPath} is not unique in the document.`;
-      if (isOpenApiSpecPath(doc.path) && /\.json$/i.test(doc.path)) {
+      if (isOpenApiSpecPath(doc.path, doc.content) && /\.json$/i.test(doc.path)) {
         try {
           const fragment = JSON.parse(`{${e.after}}`) as Record<string, unknown>;
           const expectedKey = e.sectionHeading.startsWith("paths:")
@@ -1086,7 +1135,7 @@ export function validateProposal(
         } catch {
           return `Edit in ${e.docPath} must remain a valid JSON property.`;
         }
-      } else if (isOpenApiSpecPath(doc.path)) {
+      } else if (isOpenApiSpecPath(doc.path, doc.content)) {
         const expectedKey = e.sectionHeading.startsWith("paths:")
           ? e.sectionHeading.slice("paths:".length)
           : e.sectionHeading.replace(/:$/, "");
@@ -1098,7 +1147,7 @@ export function validateProposal(
         }
       }
       if (e.action === "append" &&
-          !(isOpenApiSpecPath(doc.path) && /\.json$/i.test(doc.path)) &&
+          !(isOpenApiSpecPath(doc.path, doc.content) && /\.json$/i.test(doc.path)) &&
           !e.after.startsWith(e.before))
         return `Append edit in ${e.docPath} must preserve the original section text at the start.`;
     }

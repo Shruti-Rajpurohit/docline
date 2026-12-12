@@ -252,8 +252,20 @@ function normalizeOpenApiYamlReplace(content: string, heading: string, before: s
   return [keyLine, ...reindented].join("\n");
 }
 
-function headingLine(section: DocSection): string {
-  return `${"#".repeat(Math.max(1, Math.min(section.level, 4)))} ${section.heading}`;
+function headingLine(section: DocSection, path = section.docPath): string {
+  return formatHeadingLine(section.heading, section.level, path);
+}
+
+function formatHeadingLine(heading: string, level: number, path: string): string {
+  const extension = path.slice(path.lastIndexOf(".")).toLowerCase();
+  if (extension === ".rst") {
+    const marker = (["=", "-", "~", "^"] as const)[Math.max(0, Math.min(level - 1, 3))];
+    return `${heading}\n${marker.repeat(Math.max(1, heading.length))}`;
+  }
+  const mark = extension === ".adoc" || extension === ".asciidoc"
+    ? "="
+    : "#";
+  return `${mark.repeat(Math.max(1, Math.min(level, 4)))} ${heading}`;
 }
 
 function startsWithHeading(content: string, heading: string): boolean {
@@ -261,8 +273,19 @@ function startsWithHeading(content: string, heading: string): boolean {
     .test(content);
 }
 
-function startsWithMarkdownHeading(content: string): boolean {
-  return /^#{1,4}\s+\S.*(?:\r?\n|$)/.test(content);
+function startsWithDocumentHeading(content: string, heading: string, path: string): boolean {
+  const extension = path.slice(path.lastIndexOf(".")).toLowerCase();
+  const firstLine = content.split(/\r?\n/, 2);
+  if (extension === ".rst") {
+    const title = firstLine[0]?.trim();
+    const underline = firstLine[1]?.trim();
+    return title === heading && Boolean(underline && /^([=\-~^])\1+$/.test(underline) && underline.length >= heading.length);
+  }
+  if (extension === ".adoc" || extension === ".asciidoc") {
+    const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`^={1,4}\\s+${escaped}\\s*(?:\\r?\\n|$)`).test(content);
+  }
+  return startsWithHeading(content, heading);
 }
 
 function userGuideCodeLeak(content: string): boolean {
@@ -341,7 +364,7 @@ function buildEdit(
   if (action !== "create" && !section) {
     return { error: `unmatched_section: ${edit.docPath} / ${edit.sectionHeading}` };
   }
-  const openApi = isOpenApiSpecPath(doc.path);
+  const openApi = isOpenApiSpecPath(doc.path, doc.content);
   let content = openApi && !/\.json$/i.test(doc.path)
     ? edit.content.trimEnd()
     : edit.content.trim();
@@ -373,12 +396,14 @@ function buildEdit(
             ? replaceYamlOpenApiSection(before, content)
             : content;
     } else {
-      const titleLine = section ? headingLine(section) : `## ${edit.sectionHeading}`;
+      const titleLine = section
+        ? headingLine(section, doc.path)
+        : formatHeadingLine(edit.sectionHeading, 2, doc.path);
       after = action === "replace"
-        ? (startsWithHeading(content, edit.sectionHeading) ? content : `${titleLine}\n\n${content}`)
+        ? (startsWithDocumentHeading(content, edit.sectionHeading, doc.path) ? content : `${titleLine}\n\n${content}`)
         : action === "append"
           ? `${before}\n\n${content}`
-          : (startsWithMarkdownHeading(content) ? content : `## ${edit.sectionHeading}\n\n${content}`);
+          : (startsWithDocumentHeading(content, edit.sectionHeading, doc.path) ? content : `${titleLine}\n\n${content}`);
     }
   } catch (error) {
     return {
@@ -733,7 +758,9 @@ function documentContexts(input: LLMInput, report: ImpactReport): DocumentContex
 function writerSystemPrompt(input: LLMInput, report: ImpactReport, docPath: string): string {
   const group = input.sections[0];
   const kinds = report.affected_kinds.join(", ") || "none";
-  const openApi = isOpenApiSpecPath(docPath);
+  const document = input.docs.find((doc) => doc.path === docPath);
+  const openApi = isOpenApiSpecPath(docPath, document?.content);
+  const extension = docPath.slice(docPath.lastIndexOf(".")).toLowerCase();
   return [
     "You are Docline's Documentation Writer. Produce minimal, accurate reviewable documentation patches.",
     `House voice for ${input.productName}: ${input.tone.voice}.`,
@@ -750,6 +777,9 @@ function writerSystemPrompt(input: LLMInput, report: ImpactReport, docPath: stri
       'For "append", return only new valid YAML child entries at the exact indentation, or only new JSON object members; the system will merge them into the existing property.',
       'For a "create" paths entry, set sectionHeading to "paths:/the/new/path" and return only the new path mapping for YAML or the quoted JSON path property and value for JSON. Do not prepend "## " or "paths:".',
     ] : [
+      ...(extension === ".mdx" ? ["Preserve MDX frontmatter and JSX components exactly; do not rewrite or remove component tags."] : []),
+      ...(extension === ".rst" ? ["Preserve reStructuredText syntax and use matching underline headings for any new headings."] : []),
+      ...(extension === ".adoc" || extension === ".asciidoc" ? ["Preserve AsciiDoc syntax and use ==-style headings (matching the existing heading depth)."] : []),
       'For "replace", return the COMPLETE updated section body, preserving all still-accurate paragraphs, numbered steps, screenshots/image links, code blocks, and sub-headings. ONLY modify the specific lines, model names, endpoints, or limits that changed; never delete or summarize away unrelated setup steps or instructions.',
       'For "append", return ONLY the new prose or subsection to add to the end of the existing section; do not repeat the existing section.',
       'For "create", return the new section body; do not return a "before" field. Create a section for a documented gap when this document has no existing section for it.',
@@ -802,11 +832,18 @@ async function generateProposalForDocument(
   return rejected(provider, `proposal_retry_exhausted: ${correctionRequired ?? "unknown validation error"}`);
 }
 
-function auditedAfter(edit: Proposal["edits"][number], section: DocSection | undefined, content: string) {
-  const trimmed = isOpenApiSpecPath(edit.docPath) && !/\.json$/i.test(edit.docPath)
+function auditedAfter(
+  edit: Proposal["edits"][number],
+  section: DocSection | undefined,
+  content: string,
+  input: LLMInput
+) {
+  const document = input.docs.find((doc) => doc.path === edit.docPath);
+  const openApi = isOpenApiSpecPath(edit.docPath, document?.content);
+  const trimmed = openApi && !/\.json$/i.test(edit.docPath)
     ? content.trimEnd()
     : content.trim();
-  if (isOpenApiSpecPath(edit.docPath)) {
+  if (openApi) {
     if (edit.action === "append" && /\.json$/i.test(edit.docPath)) {
       return appendJsonOpenApiSection(edit.before, trimmed);
     }
@@ -817,11 +854,18 @@ function auditedAfter(edit: Proposal["edits"][number], section: DocSection | und
         : trimmed;
   }
   if (edit.action === "replace") {
-    const title = section ? headingLine(section) : `## ${edit.sectionHeading}`;
-    return startsWithHeading(trimmed, edit.sectionHeading) ? trimmed : `${title}\n\n${trimmed}`;
+    const title = section
+      ? headingLine(section, edit.docPath)
+      : formatHeadingLine(edit.sectionHeading, 2, edit.docPath);
+    return startsWithDocumentHeading(trimmed, edit.sectionHeading, edit.docPath)
+      ? trimmed
+      : `${title}\n\n${trimmed}`;
   }
   if (edit.action === "append") return `${edit.before}\n\n${trimmed}`;
-  return startsWithMarkdownHeading(trimmed) ? trimmed : `## ${edit.sectionHeading}\n\n${trimmed}`;
+  const title = formatHeadingLine(edit.sectionHeading, 2, edit.docPath);
+  return startsWithDocumentHeading(trimmed, edit.sectionHeading, edit.docPath)
+    ? trimmed
+    : `${title}\n\n${trimmed}`;
 }
 
 async function selfAuditProposal(
@@ -890,7 +934,7 @@ async function selfAuditProposal(
     ) continue;
     let candidateEdit: Proposal["edits"][number];
     try {
-      candidateEdit = { ...edit, after: auditedAfter(edit, section, content) };
+      candidateEdit = { ...edit, after: auditedAfter(edit, section, content, input) };
     } catch (error) {
       console.warn("[docline] Self-audit returned an invalid OpenAPI edit; keeping validated draft:", error);
       continue;

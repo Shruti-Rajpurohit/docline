@@ -626,7 +626,7 @@ export async function decide(input: {
           });
         }
         const next = edit.action === "create"
-          ? isOpenApiSpecPath(doc.path) && edit.sectionHeading.startsWith("paths:")
+          ? isOpenApiSpecPath(doc.path, docContent.get(doc.id)!) && edit.sectionHeading.startsWith("paths:")
             ? insertOpenApiPath(docContent.get(doc.id)!, doc.path, edit.sectionHeading, edit.afterContent)
             : `${docContent.get(doc.id)!.replace(/\s*$/, "")}\n\n${edit.afterContent.trim()}\n`
           : docContent.get(doc.id)!.replace(edit.beforeContent, () => edit.afterContent);
