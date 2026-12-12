@@ -17,7 +17,8 @@ import {
 } from "@/lib/pipeline/docs";
 
 export const dynamic = "force-dynamic";
-const MAX_FILES = 1000;
+const MAX_FILES = 150;
+const MAX_LOCAL_FILES = 1000;
 const MAX_FILE_BYTES = 1_000_000;
 
 type SyncFile = { path: string; content: string };
@@ -66,7 +67,9 @@ async function readLocalFiles(repositoryPath: string, root: string): Promise<Syn
         await walk(path);
       } else if (entry.isFile() && (isDocumentationFile(path) || isCandidateApiSpecPath(path))) {
         candidatesRead++;
-        if (candidatesRead > MAX_FILES) throw new Error(`Documentation sync is limited to ${MAX_FILES} candidate files.`);
+        if (candidatesRead > MAX_LOCAL_FILES) {
+          throw new Error(`Documentation sync is limited to ${MAX_LOCAL_FILES} candidate files.`);
+        }
         const content = await readFile(path);
         if (content.byteLength > MAX_FILE_BYTES) {
           throw new Error(`Documentation file exceeds the 1 MB sync limit: ${relative(repositoryPath, path)}`);
@@ -99,26 +102,34 @@ async function readGitHubFiles(repoUrl: string, docsRoot: string, token: string)
   if (candidates.some((item) => (item.size ?? 0) > MAX_FILE_BYTES)) {
   throw new Error("A documentation file exceeds the 1 MB sync limit.");
   }
-  if (candidates.length > MAX_FILES) throw new Error(`Documentation sync is limited to ${MAX_FILES} files.`);
+  if (candidates.length > MAX_FILES) {
+    throw new Error(
+      `Found ${candidates.length} documentation files (limit 150). Set a more specific Docs root subfolder in product settings.`
+    );
+  }
   const files: SyncFile[] = [];
-  for (const item of candidates) {
-    const response = await fetch(`${repositoryApi}/contents/${item.path.split("/").map(encodeURIComponent).join("/")}?ref=${encodeURIComponent(metadata.default_branch)}`, {
-      headers: {
-        accept: "application/vnd.github+json",
-        ...(token ? { authorization: `Bearer ${token}` } : {}),
-        "x-github-api-version": "2022-11-28",
-      },
-      signal: AbortSignal.timeout(20_000),
-    });
-    if (!response.ok) throw new Error(`GitHub could not read documentation file ${item.path} (${response.status}).`);
-    const file = await response.json() as { content?: string; encoding?: string };
-    if (file.encoding !== "base64" || typeof file.content !== "string") {
-      throw new Error(`GitHub returned an unsupported encoding for ${item.path}.`);
-    }
-    const content = Buffer.from(file.content.replace(/\n/g, ""), "base64");
-    if (content.byteLength > MAX_FILE_BYTES) throw new Error(`Documentation file exceeds the 1 MB sync limit: ${item.path}`);
-    const text = content.toString("utf8");
-    if (shouldSyncFile(item.path, text)) files.push({ path: item.path, content: text });
+  for (let offset = 0; offset < candidates.length; offset += 10) {
+    const batch = candidates.slice(offset, offset + 10);
+    const batchFiles = await Promise.all(batch.map(async (item): Promise<SyncFile | null> => {
+      const response = await fetch(`${repositoryApi}/contents/${item.path.split("/").map(encodeURIComponent).join("/")}?ref=${encodeURIComponent(metadata.default_branch)}`, {
+        headers: {
+          accept: "application/vnd.github+json",
+          ...(token ? { authorization: `Bearer ${token}` } : {}),
+          "x-github-api-version": "2022-11-28",
+        },
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (!response.ok) throw new Error(`GitHub could not read documentation file ${item.path} (${response.status}).`);
+      const file = await response.json() as { content?: string; encoding?: string };
+      if (file.encoding !== "base64" || typeof file.content !== "string") {
+        throw new Error(`GitHub returned an unsupported encoding for ${item.path}.`);
+      }
+      const content = Buffer.from(file.content.replace(/\n/g, ""), "base64");
+      if (content.byteLength > MAX_FILE_BYTES) throw new Error(`Documentation file exceeds the 1 MB sync limit: ${item.path}`);
+      const text = content.toString("utf8");
+      return shouldSyncFile(item.path, text) ? { path: item.path, content: text } : null;
+    }));
+    files.push(...batchFiles.filter((file): file is SyncFile => file !== null));
   }
   return files;
 }
@@ -150,14 +161,14 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     }
     const syncedAt = new Date();
     await db.transaction(async (tx) => {
+      const existingRows = await tx.select().from(documents).where(and(
+        eq(documents.productId, product.id),
+        eq(documents.organizationId, actor.organizationId)
+      ));
+      const existingByPath = new Map(existingRows.map((document) => [document.path, document]));
       for (const file of files) {
         const docKind = classifyDocumentKind(file.path, file.content);
-        const [existing] = await tx.select().from(documents)
-          .where(and(
-            eq(documents.productId, product.id),
-            eq(documents.organizationId, actor.organizationId),
-            eq(documents.path, file.path)
-          ));
+        const existing = existingByPath.get(file.path);
         if (!existing) {
           await tx.insert(documents).values({
             id: crypto.randomUUID(),

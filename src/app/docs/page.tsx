@@ -3,7 +3,7 @@ import { documents, products, toneProfiles } from "@/db/schema";
 import { ensureWorkspaceBootstrap } from "@/lib/seed";
 import { PageHeader } from "@/components/page-header";
 import { DocsBrowser } from "@/components/docs-browser";
-import { eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { resolvePageActor } from "@/lib/identity";
 
 export const dynamic = "force-dynamic";
@@ -14,11 +14,29 @@ export default async function DocsPage() {
   await ensureWorkspaceBootstrap();
   const productRows = await db.select().from(products).where(eq(products.organizationId, actor.organizationId));
   const [docRows, toneRows] = await Promise.all([
-    db.select().from(documents).where(eq(documents.organizationId, actor.organizationId)),
+    db.select({
+      id: documents.id,
+      productId: documents.productId,
+      path: documents.path,
+      title: documents.title,
+      docKind: documents.docKind,
+      version: documents.version,
+      updatedAt: documents.updatedAt,
+    }).from(documents)
+      .where(eq(documents.organizationId, actor.organizationId))
+      .orderBy(asc(documents.path)),
     productRows.length
       ? db.select().from(toneProfiles).where(inArray(toneProfiles.productId, productRows.map((p) => p.id)))
       : Promise.resolve([]),
   ]);
+  const defaultDocument = docRows.find((document) => document.productId === productRows[0]?.id);
+  const [defaultContent] = defaultDocument
+    ? await db.select({ id: documents.id, content: documents.content }).from(documents)
+        .where(and(
+          eq(documents.id, defaultDocument.id),
+          eq(documents.organizationId, actor.organizationId)
+        ))
+    : [];
 
   return (
     <div>
@@ -37,7 +55,7 @@ export default async function DocsPage() {
             path: d.path,
             title: d.title,
             docKind: d.docKind,
-            content: d.content,
+            content: d.id === defaultContent?.id ? defaultContent.content : null,
             version: d.version,
             updatedAt: d.updatedAt.toISOString(),
           }))}

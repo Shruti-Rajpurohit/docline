@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { BookOpen, FileText, Quote, Search } from "lucide-react";
 import { Markdown } from "./markdown";
 import { cx, relativeTime } from "@/lib/time";
@@ -11,7 +11,7 @@ export interface DocRecord {
   path: string;
   title: string;
   docKind: string;
-  content: string;
+  content: string | null;
   version: number;
   updatedAt: string;
 }
@@ -48,7 +48,44 @@ export function DocsBrowser({
   );
   const [docId, setDocId] = useState<string | null>(null);
   const current = filtered.find((d) => d.id === docId) ?? filtered[0] ?? null;
+  const [contentById, setContentById] = useState<Record<string, string>>(() =>
+    Object.fromEntries(docs.flatMap((doc) => doc.content === null ? [] : [[doc.id, doc.content]]))
+  );
+  const [contentErrors, setContentErrors] = useState<Record<string, string>>({});
+  const [retryCount, setRetryCount] = useState(0);
   const tone = tones.find((t) => t.productId === productId);
+
+  useEffect(() => {
+    const documentId = current?.id;
+    if (!documentId || Object.hasOwn(contentById, documentId)) return;
+    const controller = new AbortController();
+    fetch(`/api/documents/${encodeURIComponent(documentId)}`, {
+      cache: "no-store",
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        const result = await response.json() as { id?: string; content?: string; error?: string };
+        if (!response.ok || typeof result.content !== "string") {
+          throw new Error(result.error ?? "Could not load document content.");
+        }
+        setContentById((cached) => ({ ...cached, [documentId]: result.content! }));
+        setContentErrors((cached) => {
+          if (!Object.hasOwn(cached, documentId)) return cached;
+          const next = { ...cached };
+          delete next[documentId];
+          return next;
+        });
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setContentErrors((cached) => ({
+            ...cached,
+            [documentId]: error instanceof Error ? error.message : "Could not load document content.",
+          }));
+        }
+      })
+    return () => controller.abort();
+  }, [current?.id, contentById, retryCount]);
 
   return (
     <div>
@@ -151,7 +188,22 @@ export function DocsBrowser({
                 </span>
               </div>
               <div className="px-7 py-6">
-                <Markdown content={current.content} />
+                {contentById[current.id] !== undefined ? (
+                  <Markdown content={contentById[current.id]} />
+                ) : contentErrors[current.id] ? (
+                  <div>
+                    <p role="alert" className="text-[12px] text-coral">{contentErrors[current.id]}</p>
+                    <button
+                      type="button"
+                      onClick={() => setRetryCount((count) => count + 1)}
+                      className="mt-2 text-[11px] text-mint underline"
+                    >
+                      Try again
+                    </button>
+                  </div>
+                ) : (
+                  <p className="text-[12px] text-fog">Loading document…</p>
+                )}
               </div>
             </>
           ) : (
