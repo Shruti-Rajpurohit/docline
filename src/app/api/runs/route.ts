@@ -9,7 +9,7 @@ import { refreshMonthlyCredits } from "@/lib/plans";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 180;
-const MAX_REQUEST_BYTES = 1_000_000;
+const MAX_REQUEST_BYTES = 2_500_000;
 
 export async function POST(req: Request) {
   try {
@@ -56,8 +56,8 @@ export async function POST(req: Request) {
       changeSummary: typeof body.changeSummary === "string" ? body.changeSummary.slice(0, 4000) : "",
       provider: typeof body.provider === "string" ? body.provider : "local",
       model: typeof body.model === "string" ? body.model : "docline-local-1",
-      diffText: (body.diffText as string).slice(0, 250_000),
-      truncated: (body.diffText as string).length > 250_000,
+      diffText: (body.diffText as string).slice(0, 2_000_000),
+      truncated: (body.diffText as string).length > 2_000_000,
       triggerType: typeof body.triggerType === "string" ? body.triggerType : "MANUAL",
       auditMode: body.auditMode === "deep" ? "deep" as const : "standard" as const,
       actor,

@@ -11,7 +11,7 @@ import { credentialsForOrganization } from "@/lib/org-settings";
 
 export const dynamic = "force-dynamic";
 const execFileAsync = promisify(execFile);
-const MAX_DIFF_BYTES = 250_000;
+const MAX_DIFF_BYTES = 2_000_000;
 
 function validRevision(value: unknown): value is string {
   return typeof value === "string" &&

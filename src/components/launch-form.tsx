@@ -286,7 +286,7 @@ export function LaunchForm({
             </div>
           )}
           {source === "manual" && (
-            <textarea value={diffText} onChange={(event) => setDiffText(event.target.value)} rows={14} maxLength={250000} className={`${input} font-mono`} placeholder="Paste a unified diff, including diff --git and @@ hunk headers." />
+            <textarea value={diffText} onChange={(event) => setDiffText(event.target.value)} rows={14} maxLength={2000000} className={`${input} font-mono`} placeholder="Paste a unified diff, including diff --git and @@ hunk headers." />
           )}
           <label className="mt-3 block text-[11px] text-fog">Change summary / context
             <textarea value={changeSummary} onChange={(event) => setChangeSummary(event.target.value)} rows={2} maxLength={4000} className={`${input} mt-1`} />

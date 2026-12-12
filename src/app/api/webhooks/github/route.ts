@@ -74,8 +74,8 @@ export const maxDuration = 60;
  */
 
 const EMPTY_SHA = "0".repeat(40);
-const MAX_WEBHOOK_BODY_BYTES = 1_000_000;
-const MAX_DIFF_BYTES = 250_000;
+const MAX_WEBHOOK_BODY_BYTES = 2_500_000;
+const MAX_DIFF_BYTES = 2_000_000;
 
 function verifySignature(secret: string, body: string, header: string | null): boolean {
   if (!header || !header.startsWith("sha256=")) return false;
