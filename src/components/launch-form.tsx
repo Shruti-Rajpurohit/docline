@@ -193,14 +193,35 @@ export function LaunchForm({
         throw new Error(result.error ?? "Could not queue pipeline run.");
       }
       setJobStage("Queued for pipeline worker");
+      let consecutiveErrors = 0;
       while (true) {
-        await new Promise((resolve) => setTimeout(resolve, 1_500));
-        const jobResponse = await fetch(`/api/jobs/${encodeURIComponent(result.jobId)}`, {
-          cache: "no-store",
-          signal: AbortSignal.timeout(15_000),
-        });
-        const job = await jobResponse.json();
-        if (!jobResponse.ok) throw new Error(job.error ?? "Could not check pipeline run status.");
+        await new Promise((resolve) => setTimeout(resolve, 3_000));
+        let job: {
+          status?: string;
+          result?: { stage?: string; sessionId?: string };
+          lastError?: string;
+        };
+        try {
+          const jobResponse = await fetch(`/api/jobs/${encodeURIComponent(result.jobId)}`, {
+            cache: "no-store",
+            signal: AbortSignal.timeout(30_000),
+          });
+          if (!jobResponse.ok) {
+            const failure = await jobResponse.json().catch(() => null) as { error?: string } | null;
+            throw new Error(failure?.error ?? `Status check returned HTTP ${jobResponse.status}.`);
+          }
+          job = await jobResponse.json();
+          consecutiveErrors = 0;
+        } catch (error) {
+          consecutiveErrors++;
+          if (consecutiveErrors >= 6) {
+            throw new Error(
+              "Could not check the run status after 6 attempts. The run may still be completing; check the Dashboard for updates."
+            );
+          }
+          setJobStage(`Reconnecting to run status (${consecutiveErrors}/6)`);
+          continue;
+        }
         if (typeof job.result?.stage === "string") setJobStage(job.result.stage);
         if (job.status === "COMPLETED") {
           if (typeof job.result?.sessionId !== "string") {

@@ -64,11 +64,12 @@ interface ImpactReport {
   user_impact: string;
   documentation_gaps: string[];
   affected_kinds: DocKind[];
+  affected_docs?: string[];
 }
 
 const DOC_KINDS: DocKind[] = ["api", "developer", "user", "blog", "other"];
 const MAX_ANALYSIS_DIFF_CHARS = Number(process.env.LLM_MAX_DIFF_CHARS || 15_000);
-const MAX_DOCUMENTS = 5;
+const MAX_DOCUMENTS = 20;
 const MAX_DOCUMENT_CHARS = Number(process.env.LLM_MAX_DOC_CHARS || 8_000);
 const REQUEST_TIMEOUT_MS = Number(process.env.LLM_TIMEOUT_MS || 300_000);
 
@@ -632,7 +633,10 @@ function parseImpactReport(raw: string): { report?: ImpactReport; reason?: strin
     !Array.isArray(report.documentation_gaps) ||
     report.documentation_gaps.some((gap) => typeof gap !== "string") ||
     !Array.isArray(report.affected_kinds) ||
-    report.affected_kinds.some((kind) => !DOC_KINDS.includes(kind as DocKind))
+    report.affected_kinds.some((kind) => !DOC_KINDS.includes(kind as DocKind)) ||
+    (report.affected_docs !== undefined &&
+      (!Array.isArray(report.affected_docs) ||
+        report.affected_docs.some((path) => typeof path !== "string")))
   ) {
     return { reason: "invalid_impact_report: required fields or values are invalid" };
   }
@@ -643,6 +647,9 @@ function parseImpactReport(raw: string): { report?: ImpactReport; reason?: strin
       user_impact: report.user_impact,
       documentation_gaps: report.documentation_gaps,
       affected_kinds: [...new Set(report.affected_kinds as DocKind[])],
+      ...(report.affected_docs === undefined
+        ? {}
+        : { affected_docs: [...new Set(report.affected_docs as string[])] }),
     },
   };
 }
@@ -650,8 +657,9 @@ function parseImpactReport(raw: string): { report?: ImpactReport; reason?: strin
 function impactSystemPrompt(): string {
   return [
     "You are Docline's Impact Analyst. Analyze a release diff and its documentation section index.",
-    'Return only JSON with keys: {"decision":"update_required"|"no_update"|"human_investigation","technical_summary":string,"user_impact":string,"documentation_gaps":string[],"affected_kinds":("api"|"developer"|"user"|"blog"|"other")[]}.',
+    'Return only JSON with keys: {"decision":"update_required"|"no_update"|"human_investigation","technical_summary":string,"user_impact":string,"documentation_gaps":string[],"affected_kinds":("api"|"developer"|"user"|"blog"|"other")[],"affected_docs":string[]}.',
     "List specific documentation gaps by guide in documentation_gaps. Include every document kind that needs an update in affected_kinds. Do not invent implementation details.",
+    "List in affected_docs the exact docPath values from sectionIndex for documents that actually need an update based on the diff. Do not include untouched documents.",
     "Preserve exact literal strings from diffText in technical_summary and documentation_gaps, especially model IDs, API route paths, HTTP methods, request/response field names, environment variables, and numeric limits (for example, exactly 3 images).",
   ].join("\n");
 }
@@ -727,16 +735,25 @@ function documentContexts(input: LLMInput, report: ImpactReport): DocumentContex
       (priority.get(a.docKind) ?? DOC_KINDS.length) -
         (priority.get(b.docKind) ?? DOC_KINDS.length)
     );
-  const selectedGroups: DocumentContext[] = [];
-  for (const kind of report.affected_kinds) {
-    const group = orderedGroups.find((candidate) =>
-      candidate.docKind === kind && !selectedGroups.includes(candidate)
-    );
-    if (group) selectedGroups.push(group);
-  }
-  for (const group of orderedGroups) {
-    if (selectedGroups.length >= MAX_DOCUMENTS) break;
-    if (!selectedGroups.includes(group)) selectedGroups.push(group);
+  const affectedDocs = report.affected_docs ?? [];
+  const matchedAffectedGroups = affectedDocs.length
+    ? orderedGroups.filter((group) => affectedDocs.includes(group.docPath))
+    : [];
+  let selectedGroups: DocumentContext[];
+  if (matchedAffectedGroups.length > 0) {
+    selectedGroups = matchedAffectedGroups.slice(0, MAX_DOCUMENTS);
+  } else {
+    selectedGroups = [];
+    for (const kind of report.affected_kinds) {
+      const group = orderedGroups.find((candidate) =>
+        candidate.docKind === kind && !selectedGroups.includes(candidate)
+      );
+      if (group) selectedGroups.push(group);
+    }
+    for (const group of orderedGroups) {
+      if (selectedGroups.length >= MAX_DOCUMENTS) break;
+      if (!selectedGroups.includes(group)) selectedGroups.push(group);
+    }
   }
   return selectedGroups
     .map((group) => {
