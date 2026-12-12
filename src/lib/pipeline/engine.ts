@@ -70,7 +70,7 @@ const MAX_DIFF_BYTES = 2_000_000;
 export class DiffLimitError extends Error {}
 
 // Lockfiles, generated code, tests and docs trees don't carry product signals.
-export const NOISE_PATH = /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lock(b)?|composer\.lock|Gemfile\.lock|poetry\.lock)$|\.lock$|\.(test|spec)\.[tj]sx?$|(^|\/)__tests__\/(.*)$|(^|\/)tests?\/(.*)$|^docs\/(.*)$/i;
+export const NOISE_PATH = /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lock(b)?|composer\.lock|Gemfile\.lock|poetry\.lock)$|\.lock$|\.(test|spec)\.[tj]sx?$|(^|\/)__tests__\/(.*)$|(^|\/)tests?\/(.*)$|^docs\/(.*)$|(^|\/)\.github\/(.*)$/i;
 
 const ENV_BLOCKLIST = new Set([
   "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "HTTP", "HTTPS",
