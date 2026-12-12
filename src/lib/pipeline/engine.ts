@@ -64,7 +64,7 @@ export interface ToneProfileLite {
 }
 
 const MAX_DIFF_FILES = 100;
-const MAX_DIFF_BYTES = 250_000;
+const MAX_DIFF_BYTES = 2_000_000;
 
 export class DiffLimitError extends Error {}
 
